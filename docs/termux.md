@@ -231,3 +231,11 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 - 如果 Cherry Studio 运行在同一台手机上，`127.0.0.1:8080` 可以直接访问；不需要把服务暴露到局域网/公网。
 - 默认请求本地**必须带 key**（`CHEN_REQUIRE_AUTH=1`）；只有设置 `CHEN_REQUIRE_AUTH=0` 才关闭 `--api-key-file`，此时本地客户端可访问 `/v1/*`。
 - 如果只想临时用浏览器里的 Llama Chat，直接打开 `http://127.0.0.1:8080`（如果启用了鉴权，网页的 API 调用可能需要带 key 或在服务启动时不要求 key）。
+
+## 10. 速度优化要点
+
+- **默认不思考**：start.sh 启动 llama-server 带 `--reasoning off`（并且 `chen` 启动 Pi 带 `--thinking off`），所以无论是 Pi 还是 Cherry Studio 等客户端，默认都不会先花时间思考再回答。
+- 想在 Pi 里思考：`/thinking low` / `high` / `max`；思考越强越慢（Spark 模板只支持 low/high，`max` 映射到 high）。
+- **线程只跑大核**：start.sh 会按 `/sys/devices/system/cpu/cpu*/cpu_capacity` 选择大核数量（本机 6 个大核 + 2 个小核 → 默认 6 线程）；可用 `CHEN_THREADS=N` 覆盖。
+- `--flash-attn on`、`--ubatch-size 512`、KV 用 `q4_0` 已在默认参数中；1M 上下文按需保留（`CHEN_CTX=16384 chen` 可减小内存占用）。
+- 如果仍然慢：先确认没有在 `/thinking high/max`；检查 `chen --status` 是否复用了另一个环境的旧服务（旧服务可能没带 `--reasoning off`）。

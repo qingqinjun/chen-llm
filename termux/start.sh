@@ -48,6 +48,25 @@ fi
 CHEN_PORT="${CHEN_PORT:-8080}"
 CHEN_CTX="${CHEN_CTX:-1048576}"
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
+# Pick the number of "big" CPU cores from cpu_capacity when the kernel exposes
+# it (avoid dragging the 2 little cores into every sync). Fall back to nproc.
+detect_threads() {
+  local max=0 f c count=0
+  for f in /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity; do
+    [ -r "$f" ] || continue
+    c="$(cat "$f" 2>/dev/null || echo 0)"
+    [ "$c" -gt "$max" ] && max="$c"
+  done
+  if [ "$max" -gt 0 ]; then
+    for f in /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity; do
+      [ -r "$f" ] || continue
+      c="$(cat "$f" 2>/dev/null || echo 0)"
+      [ $((c * 2)) -ge "$max" ] && count=$((count + 1))
+    done
+  fi
+  if [ "$count" -ge 2 ]; then echo "$count"; else nproc 2>/dev/null || echo 4; fi
+}
+CHEN_THREADS="${CHEN_THREADS:-$(detect_threads)}"
 
 # ---- locate the model GGUF -------------------------------------------------
 MODEL=""
@@ -158,9 +177,11 @@ else
     --host 127.0.0.1 --port "$CHEN_PORT" \
     --ctx-size "$CHEN_CTX" \
     --parallel 1 \
-    --threads "${CHEN_THREADS:-$(nproc 2>/dev/null || echo 4)}" \
+    --threads "${CHEN_THREADS:-6}" --threads-batch "${CHEN_THREADS:-6}" \
     --cache-type-k "${CHEN_KV_TYPE:-q4_0}" --cache-type-v "${CHEN_KV_TYPE:-q4_0}" \
     --jinja \
+    --reasoning off \
+    --no-reasoning-preserve \
     --flash-attn on \
     "${API_KEY_ARGS[@]}" \
     --no-warmup \
