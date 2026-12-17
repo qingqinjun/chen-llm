@@ -61,9 +61,27 @@ CHEN_MODEL="/storage/emulated/0/AI模型/你的模型.gguf" bash termux/start.sh
 
 ## 4. 启动
 
+部署完成后，直接输入快捷命令即可（`deploy.sh` 会把 `$PREFIX/bin/chen` 写入当前 Termux 的 PATH）：
+
+```bash
+chen
+# 等价于：bash termux/start.sh
+```
+
+也可以显式运行脚本：
+
 ```bash
 bash termux/start.sh
 ```
+
+`chen` / `start.sh` 会在就绪后打印模型、服务地址、上下文、思考档位与 Pi 常用命令（`/model`、`/thinking`、`/mcp`、`/help` 等），然后进入 Pi 终端对话界面。透传参数示例：
+
+```bash
+CHEN_MODEL="/path/to/model.gguf" chen
+CHEN_CTX=32768 chen
+```
+
+如果移动了 `chen-llm` 仓库目录，重新运行一次 `bash termux/deploy.sh` 更新 `chen` 快捷命令的路径。
 
 流程：
 
@@ -158,6 +176,7 @@ Pi 1.10.0 内置 MCP 支持（`@earendil-works/pi-mcp` 已作为其依赖安装�
 | Termux `llama-cpp` 是否包含 `spark2_5` 支持 | **未实测**（脚本用二进制字符串检测，不支持则源码编译） |
 | Termux 中源码编译 llama.cpp 回退路径 | **未实测** |
 | Termux 中 `start.sh` 启动 llama-server 并进入 `pi` 的完整链路 | **未实测** |
+| `chen` 快捷命令安装（`$PREFIX/bin/chen`）与启动信息面板 | **未实测**（脚本语法与信息面板文本已检查） |
 | pi 与本地 llama-server 的实际工具调用/MCP 联调 | **未实测**（模型工具调用能力取决于基座/微调模型） |
 | 真实使用 1m 上下文 / 300k 输出 | **未实测**；默认 server 16k 上下文，1m 在手机上不现实 |
 | “输入 100k”限制 | Pi 不支持该配置字段，未实现 |

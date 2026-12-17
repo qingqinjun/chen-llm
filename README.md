@@ -135,13 +135,15 @@ bash termux/deploy.sh
 #    CHEN_MODEL="/path/to/model.gguf" bash termux/start.sh
 
 # 4. 启动 llama-server 并进入 Pi
-bash termux/start.sh
+chen
+# 等价于 bash termux/start.sh；deploy.sh 会把 chen 安装到 $PREFIX/bin/（已在 PATH 中）
 ```
 
 说明：
 
 - `deploy.sh` 会尝试 `pkg install -y llama-cpp`；如果已安装的 `llama-server`/`libllama` 不含 `spark2_5` 架构字符串，会安装 `git cmake make clang` 并从源码构建最新 `llama.cpp`（默认 `~/.local/src/llama.cpp`，可用 `LLAMA_SRC` 改）。
 - `deploy.sh` 生成/更新 `~/.pi/agent/models.json`：本地 provider `chen`，模型 `尘`，`baseUrl: http://127.0.0.1:8080/v1`；已有的 `models.json` 先备份为 `models.json.bak.<时间戳>`，并保留其他 provider。
+- `deploy.sh` 还会安装快捷命令 `chen`（`$PREFIX/bin/chen`）：直接输入 `chen` 就会启动服务并在进入 Pi 前显示模型/服务/上下文等信息；支持 `CHEN_CTX=... chen`、`CHEN_MODEL=... chen`。
 - `start.sh` 默认 `--ctx-size 16384`（`CHEN_CTX` 可改），用 `CHEN_MODEL`/`CHEN_MODEL_DIR`/位置参数改模型路径，就绪后运行 `pi --provider chen --model "尘"`。
 - 完整变量、配置内容、常见问题见 [docs/termux.md](docs/termux.md)。
 

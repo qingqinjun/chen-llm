@@ -136,6 +136,19 @@ if ! command -v pi >/dev/null 2>&1; then
   exit 1
 fi
 
+if [ -t 1 ]; then
+  echo
+  echo "=============================================================="
+  echo "  尘 (Chen) — 本地终端对话"
+  echo "  模型: $MODEL"
+  echo "  服务: http://127.0.0.1:${CHEN_PORT}  (OpenAI: /v1, 模型: 尘)"
+  echo "  上下文: ${CHEN_CTX} tokens"
+  echo "  思考档位: off / low / high / max   (在 Pi 里输入 /thinking 切换)"
+  echo "  常用: /model  选择模型   /mcp  MCP   /help  帮助   Ctrl+C 退出"
+  echo "=============================================================="
+  echo
+fi
+
 echo "Starting Pi with provider 'chen', model '尘' ..."
 # Not 'exec': the EXIT trap should stop the background llama-server we started.
 pi --provider chen --model "尘"

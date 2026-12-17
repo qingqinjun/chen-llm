@@ -198,10 +198,21 @@ fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
 console.log('    Wrote ' + file);
 NODE
 
+# ---- install the `chen` shortcut command ----------------------------------
+mkdir -p "$PREFIX/bin"
+CHEN_LAUNCHER="$PREFIX/bin/chen"
+cat > "$CHEN_LAUNCHER" <<EOF
+#!$PREFIX/bin/bash
+# Shortcut installed by chen-llm termux/deploy.sh
+exec bash "$REPO_ROOT/termux/start.sh" "\$@"
+EOF
+chmod +x "$CHEN_LAUNCHER"
+echo "    Shortcut installed: $CHEN_LAUNCHER (type 'chen' to start)"
+
 echo
 echo "Done."
 echo "  Model GGUF: put it under /storage/emulated/0/AI模型/ (or set CHEN_MODEL later)."
-echo "  Start:      bash \"$REPO_ROOT/termux/start.sh\""
+echo "  Start:      type 'chen'  (or bash \"$REPO_ROOT/termux/start.sh\")"
 echo "  Pi:         Pi 1.10.0 includes built-in MCP support — no extra extension is required."
 echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; see docs/mcp.md."
 echo "  Notes:      models.json uses contextWindow=${CHEN_PI_CONTEXT}, maxTokens=${CHEN_PI_MAX_TOKENS};"
