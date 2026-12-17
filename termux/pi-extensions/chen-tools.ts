@@ -1,27 +1,98 @@
 // Chen tools — Pi extension installed by chen-llm termux/deploy.sh
 //
-// Commands:
-//   /exit            gracefully quit Pi (the chen launcher then stops the local
-//                    llama-server it started; CHEN_KEEP_SERVER=1 keeps it)
-//   /create-key NAME create (or rotate) an API key for the local OpenAI-compatible
-//                    endpoint, so clients such as Cherry Studio can connect.
+// Commands
+//   /exit                  gracefully quit Pi (the chen launcher then stops the
+//                          local llama-server it started; CHEN_KEEP_SERVER=1 keeps it)
+//   /create-key NAME       create (or rotate) an API key for the local
+//                          OpenAI-compatible endpoint (external clients)
+//   /ctx [N]               show or change llama-server context size (default 328000);
+//                          restarts llama-server and keeps the chat history
+//   /t [N]                 show or change llama-server threads (default 2);
+//                          restarts llama-server and keeps the chat history
+//   /model                 switch between the local model (尘) and cloud models
+//   /add-model             add an OpenAI-compatible cloud model (URL, model id, API
+//                          key — key input is hidden / not echoed)
+//   /models  /del-model    list or remove cloud models
+//   /new                   start a fresh conversation (clears history)
 //
-// Keys are stored as plain lines "<name> <key>" in ~/.config/chen/api-keys.txt
-// (mode 600).  termux/start.sh passes the same file to llama-server via
-// --api-key-file; restart the local server after creating a key if it was not
-// started with the key file yet.
+// All config/secrets live outside the repository in ~/.config/chen:
+//   api-keys.txt          local llama-server keys ("<name> <key>", mode 600)
+//   api-keys.bare.txt     bare keys for llama-server --api-key-file (mode 600)
+//   models.json           cloud models incl. their API keys (mode 600)
+//   state.json            ctx/threads/selectedCloud/restartPending/resumeSession (600)
+//   chen.env              key=value written by chen/start.sh (CHEN_CTX, CHEN_THREADS, ...)
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+
+const DEFAULT_CTX = 328000;
+const FALLBACK_CTX = 16384;
+const DEFAULT_THREADS = 2;
+const PENDING_RESTART_FILE = "restart.pending";
 
 function chenConfigDir(): string {
   return path.join(os.homedir(), ".config", "chen");
 }
-
+function cfg(name: string): string {
+  return path.join(chenConfigDir(), name);
+}
 function keysFile(): string {
-  return path.join(chenConfigDir(), "api-keys.txt");
+  return cfg("api-keys.txt");
+}
+function modelsFile(): string {
+  return cfg("models.json");
+}
+function stateFile(): string {
+  return cfg("state.json");
+}
+
+function ensureDir(): void {
+  fs.mkdirSync(chenConfigDir(), { recursive: true, mode: 0o700 });
+}
+
+function writePrivate(file: string, text: string): void {
+  ensureDir();
+  const tmp = file + ".tmp." + process.pid;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {}
+}
+
+function readJson<T = any>(file: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(file)) return fallback;
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+function writeJson(file: string, data: any): void {
+  writePrivate(file, JSON.stringify(data, null, 2) + "\n");
+}
+
+function readEnvFile(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const f = cfg("chen.env");
+    if (!fs.existsSync(f)) return out;
+    for (const line of fs.readFileSync(f, "utf8").split(/\r?\n/)) {
+      const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+      if (m) out[m[1]] = m[2];
+    }
+  } catch {}
+  return out;
+}
+function envVal(key: string, dflt: string): string {
+  if (process.env[key]) return String(process.env[key]);
+  const e = readEnvFile();
+  if (e[key]) return e[key];
+  return dflt;
 }
 
 function readEntries(file: string): string[] {
@@ -37,12 +108,211 @@ function sanitizeName(name: string): string {
   return name.replace(/\s+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64) || "client";
 }
 
+function port(): number {
+  const p = envVal("CHEN_PORT", "");
+  if (p) return Number(p);
+  try {
+    const f = cfg("port");
+    if (fs.existsSync(f)) {
+      const v = Number(fs.readFileSync(f, "utf8").trim());
+      if (v > 0) return v;
+    }
+  } catch {}
+  return 8080;
+}
+
+function maestroScript(): string {
+  // The companion script that knows how to (re)start llama-server with fallback.
+  const candidates: string[] = [];
+  const root = envVal("CHEN_REPO_ROOT", "");
+  if (root) candidates.push(path.join(root, "termux", "maestro.sh"));
+  candidates.push(path.join(chenConfigDir(), "maestro.sh"));
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return "";
+}
+
+function cloudModels(): any[] {
+  const d = readJson<any>(modelsFile(), { providers: [] });
+  if (Array.isArray(d.providers)) return d.providers;
+  if (Array.isArray(d.models)) return d.models;
+  return [];
+}
+function saveCloudModels(list: any[]): void {
+  writeJson(modelsFile(), { providers: list });
+}
+
+function providerConfigFor(m: any): any {
+  return {
+    name: `cloud: ${m.name || m.id}`,
+    baseUrl: String(m.baseUrl).replace(/\/+$/, ""),
+    api: "openai-completions",
+    apiKey: m.apiKey || "",
+    models: [
+      {
+        id: m.id,
+        name: m.name || m.id,
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: Number(m.contextWindow || 128000),
+        maxTokens: Number(m.maxTokens || 8192),
+      },
+    ],
+  };
+}
+
+function readCurrentCtxThreads(): { ctx: number; threads: number } {
+  const st = readJson<any>(stateFile(), {});
+  // Prefer requested (pending change) → actual (from maestro) → env file → defaults.
+  const ctx = Number(st.requestedCtx || st.ctx || envVal("CHEN_CTX", "") || DEFAULT_CTX);
+  const threads = Number(st.requestedThreads || st.threads || envVal("CHEN_THREADS", "") || DEFAULT_THREADS);
+  return { ctx, threads };
+}
+
+function agentDir(): string {
+  return envVal("PI_CODING_AGENT_DIR", path.join(os.homedir(), ".pi", "agent"));
+}
+
+// Hidden key input (TUI only). The typed characters are never echoed or stored
+// in the session; only the final value is returned.
+async function askSecret(ctx: any, title: string): Promise<string | undefined> {
+  if (ctx.mode !== "tui" || !ctx.ui?.custom) {
+    // RPC / print: standard input dialog (the RPC client controls its own echo).
+    try {
+      const v = await ctx.ui.input(title);
+      return v === undefined ? undefined : String(v);
+    } catch {
+      return undefined;
+    }
+  }
+  let truncate: (s: string, w: number) => string = (s) => s;
+  try {
+    const mod: any = await import("@earendil-works/pi-tui");
+    if (typeof mod?.truncateToWidth === "function") truncate = mod.truncateToWidth;
+  } catch {}
+  return await ctx.ui.custom(
+    (tui: any, theme: any, keybindings: any, done: (v: string | undefined) => void) => {
+      let value = "";
+      let cachedWidth: number | undefined;
+      let cachedLines: string[] | undefined;
+      const invalidate = () => {
+        cachedWidth = undefined;
+        cachedLines = undefined;
+      };
+      return {
+        render(width: number): string[] {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          cachedWidth = width;
+          const masked = "•".repeat(Math.min(value.length, 40)) + (value.length > 40 ? "…" : "");
+          cachedLines = [
+            theme.fg("accent", title),
+            `  ${masked}`,
+            theme.fg("dim", "输入不回显 · Enter 确认 · Esc 取消"),
+          ].map((l: string) => truncate(l, Math.max(10, width)));
+          return cachedLines;
+        },
+        handleInput(data: string): void {
+          if (keybindings?.matches?.(data, "tui.select.cancel") || data === "\x1b") {
+            done(undefined);
+            return;
+          }
+          if (data === "\r" || data === "\n" || keybindings?.matches?.(data, "tui.select.confirm")) {
+            done(value);
+            return;
+          }
+          if (data === "\x7f" || data === "\b") {
+            value = value.slice(0, -1);
+          } else if (data === "\x15") {
+            value = "";
+          } else if (typeof data === "string" && data.length > 0 && data >= " ") {
+            value += data;
+          }
+          invalidate();
+          tui.requestRender();
+        },
+        invalidate,
+      };
+    },
+    { blocked: { kind: "auth", message: title } },
+  );
+}
+
 export default function (pi: any) {
+  // Register saved cloud models + restore the selected model at session start.
+  pi.on("session_start", async (_event: any, ctx: any) => {
+    const st0 = readJson<any>(stateFile(), {});
+    if (st0.fallbackNotice) {
+      try {
+        ctx.ui.notify(String(st0.fallbackNotice), "warning");
+      } catch {}
+      delete st0.fallbackNotice;
+      writeJson(stateFile(), st0);
+    }
+    if (st0.restartPending && st0.restartReason === "ctx/t changed") {
+      // launcher already restarted; nothing to do
+    }
+    const list = cloudModels();
+    for (const m of list) {
+      try {
+        pi.registerProvider(`cloud:${m.id}`, providerConfigFor(m));
+      } catch {}
+      try {
+        ctx.modelRegistry.registerProvider(`cloud:${m.id}`, providerConfigFor(m));
+      } catch {}
+    }
+    const st = readJson<any>(stateFile(), {});
+    if (st.selectedCloud) {
+      const m = list.find((x: any) => x.id === st.selectedCloud);
+      if (m) {
+        try {
+          const model = ctx.modelRegistry.find(`cloud:${m.id}`, m.id);
+          if (model) await pi.setModel(model);
+        } catch {}
+      }
+    }
+  });
+
+  pi.on("model_select", async (event: any, ctx: any) => {
+    const model = event?.model || event?.newModel || ctx.model;
+    const provider = String(model?.provider || "");
+    const st = readJson<any>(stateFile(), {});
+    if (provider.startsWith("cloud:")) {
+      if (st.selectedCloud !== model.id) {
+        st.selectedCloud = model.id;
+        writeJson(stateFile(), st);
+      }
+      ctx.ui.notify("⚠ 当前是云端模型：你输入的内容会发送给该服务商。", "warning");
+    } else if (provider === "chen" && st.selectedCloud) {
+      st.selectedCloud = "";
+      writeJson(stateFile(), st);
+      ctx.ui.notify("已切换到本地模型 尘（llama-server）。", "info");
+    }
+  });
+
   pi.registerCommand("exit", {
     description: "退出 Pi，并关闭由 chen 启动的本地服务",
     handler: async (_args: string, ctx: any) => {
+      const st = readJson<any>(stateFile(), {});
+      st.restartPending = false;
+      st.restartReason = "";
+      writeJson(stateFile(), st);
+      try {
+        if (fs.existsSync(cfg(PENDING_RESTART_FILE))) fs.unlinkSync(cfg(PENDING_RESTART_FILE));
+      } catch {}
       ctx.ui.notify("正在退出 Pi ...", "info");
       ctx.shutdown();
+    },
+  });
+
+  pi.registerCommand("new", {
+    description: "开始新会话（清空聊天记录）",
+    handler: async (_args: string, ctx: any) => {
+      await ctx.newSession({});
+      ctx.ui.notify("已开始新会话。", "info");
     },
   });
 
@@ -50,28 +320,21 @@ export default function (pi: any) {
     description: "创建一个本地 API key，用于 Cherry Studio 等客户端：/create-key <名字>",
     handler: async (args: string, ctx: any) => {
       const name = sanitizeName(args || "client");
-      const dir = chenConfigDir();
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const file = keysFile();
       const lines = readEntries(file);
       const key = crypto.randomBytes(24).toString("hex");
-      const entry = `${name} ${key}`;
-      // replace an existing entry with the same name (rotate)
       const kept = lines.filter((l) => l.split(/\s+/)[0] !== name);
-      kept.push(entry);
-      fs.writeFileSync(file + ".tmp", kept.join("\n") + "\n", { mode: 0o600 });
-      fs.renameSync(file + ".tmp", file);
-      try {
-        fs.chmodSync(file, 0o600);
-      } catch {}
-      const port = process.env.CHEN_PORT || "8080";
+      kept.push(`${name} ${key}`);
+      writePrivate(file, kept.join("\n") + "\n");
+      const bare = kept.map((l) => l.split(/\s+/)[1] || "").filter(Boolean).join("\n") + "\n";
+      writePrivate(cfg("api-keys.bare.txt"), bare);
       ctx.ui.notify(
         [
           `已创建/更新名为「${name}」的 API key：`,
           key,
           "",
           "客户端配置（Cherry Studio 等）：",
-          `  Base URL（API 地址）：http://127.0.0.1:${port}/v1`,
+          `  Base URL（API 地址）：http://127.0.0.1:${port()}/v1`,
           `  API Key：${key}`,
           "  模型 ID：尘",
           "如果本地 llama-server 还没有加载 key 文件，请 /exit 退出后重新运行 chen。",
@@ -79,6 +342,209 @@ export default function (pi: any) {
         ].join("\n"),
         "info",
       );
+    },
+  });
+
+  // ---- /ctx and /t: write settings, exit; the chen launcher restarts llama-server
+  // and re-opens Pi with the same session file (chat history preserved).
+  async function changeCtxOrT(ctx: any, kind: "ctx" | "t", args: string) {
+    const st = readJson<any>(stateFile(), {});
+    const cur = readCurrentCtxThreads();
+    const arg = args.trim();
+    if (!arg) {
+      ctx.ui.notify(
+        `当前上下文: ${cur.ctx} tokens；线程数: ${cur.threads}\n用法: /ctx <数字> 或 /t <数字>` +
+          `（默认上下文 ${DEFAULT_CTX}，线程 ${DEFAULT_THREADS}；修改后自动重启 llama-server 并保留聊天记录）`,
+        "info",
+      );
+      return;
+    }
+    const n = Number(arg);
+    if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+      ctx.ui.notify(`请输入正整数，例如 /${kind} ${kind === "ctx" ? DEFAULT_CTX : DEFAULT_THREADS}`, "error");
+      return;
+    }
+    if (kind === "ctx" && n < 256) {
+      ctx.ui.notify("上下文太小，至少 256", "error");
+      return;
+    }
+    if (kind === "t" && n > 64) {
+      ctx.ui.notify("线程数太大（最多 64）", "error");
+      return;
+    }
+    const newCtx = kind === "ctx" ? n : cur.ctx;
+    const newT = kind === "t" ? n : cur.threads;
+    const sessionFile = (() => {
+      try {
+        return ctx.sessionManager?.getSessionFile?.() || "";
+      } catch {
+        return "";
+      }
+    })();
+    ctx.ui.notify(`正在修改：上下文 ${newCtx}，线程 ${newT}。\n正在退出 Pi，随后自动重启 llama-server 并恢复当前会话（保留聊天记录）...`, "info");
+    // Write request first so the chen launcher sees it after Pi exits.
+    st.requestedCtx = newCtx;
+    st.requestedThreads = newT;
+    st.restartPending = true;
+    st.restartReason = kind === "ctx" ? "ctx changed" : "threads changed";
+    st.resumeSession = sessionFile;
+    writeJson(stateFile(), st);
+    try {
+      fs.writeFileSync(cfg(PENDING_RESTART_FILE), JSON.stringify({ ctx: newCtx, threads: newT }) + "\n", { mode: 0o600 });
+    } catch {}
+    // If we are NOT running under the chen launcher (no chen-start.sh process),
+    // restart llama-server ourselves right now so the next run uses the new ctx.
+    const underLauncher = fs.existsSync(cfg("launcher.pid"));
+    if (!underLauncher) {
+      const maestro = maestroScript();
+      if (maestro) {
+        // spawn detached so it continues after Pi exits
+        try {
+          const out = fs.openSync(cfg("maestro.log"), "a");
+          const ch = spawn("/bin/bash", [maestro, "restart", String(newCtx), String(newT)], {
+            detached: true,
+            stdio: ["ignore", out, out],
+            env: { ...process.env, CHEN_PORT: String(port()) },
+          });
+          ch.unref();
+        } catch {}
+      } else {
+        ctx.ui.notify("未找到 maestro.sh，请在退出后运行 chen 重启服务。", "warning");
+      }
+    }
+    ctx.shutdown();
+  }
+
+  pi.registerCommand("ctx", {
+    description: "查看或修改上下文大小（修改后自动重启 llama-server 并保留聊天记录）：/ctx <tokens>",
+    handler: async (args: string, ctx: any) => changeCtxOrT(ctx, "ctx", args),
+  });
+  pi.registerCommand("t", {
+    description: "查看或修改线程数（修改后自动重启 llama-server 并保留聊天记录）：/t <线程数>",
+    handler: async (args: string, ctx: any) => changeCtxOrT(ctx, "t", args),
+  });
+
+  // ---- cloud models ---------------------------------------------------------------
+  pi.registerCommand("models", {
+    description: "列出本地和云端模型",
+    handler: async (_args: string, ctx: any) => {
+      const st = readJson<any>(stateFile(), {});
+      const cur = readCurrentCtxThreads();
+      const lines = [
+        `本地: 尘 (provider chen, http://127.0.0.1:${port()}/v1, ctx=${cur.ctx}, threads=${cur.threads})`,
+      ];
+      const list = cloudModels();
+      if (list.length) {
+        lines.push("云端:");
+        for (const m of list) lines.push(`  - ${m.id}  ← ${m.baseUrl}  (key: ${m.apiKey ? "已配置" : "未配置"})`);
+      } else {
+        lines.push("云端: （还没有，用 /add-model 添加）");
+      }
+      lines.push(`当前选择的云端模型: ${st.selectedCloud || "无（本地尘）"}`);
+      ctx.ui.notify(lines.join("\n"), "info");
+    },
+  });
+
+  pi.registerCommand("add-model", {
+    description: "添加一个 OpenAI 兼容的云端模型（接口地址、模型名、API Key；Key 不回显）",
+    handler: async (_args: string, ctx: any) => {
+      const url = await ctx.ui.input("接口地址（Base URL，如 https://api.example.com/v1）:");
+      if (!url) return;
+      const id = await ctx.ui.input("模型名（model id，如 gpt-4o-mini）:");
+      if (!id) return;
+      const key = await askSecret(ctx, "API Key（不回显）:");
+      if (key === undefined) return;
+      const list = cloudModels();
+      const entry = { id: id.trim(), name: id.trim(), baseUrl: url.trim(), apiKey: (key || "").trim() };
+      const kept = list.filter((m: any) => m.id !== entry.id);
+      kept.push(entry);
+      saveCloudModels(kept);
+      try {
+        pi.registerProvider(`cloud:${entry.id}`, providerConfigFor(entry));
+      } catch {}
+      try {
+        ctx.modelRegistry.registerProvider(`cloud:${entry.id}`, providerConfigFor(entry));
+      } catch {}
+      ctx.ui.notify(
+        `已保存云端模型「${entry.id}」（API Key 已保存到本机配置，600 权限，不回显）。\n用 /model 切换（切到云端时内容会发给该服务商，默认新建会话不带之前记录）。`,
+        "info",
+      );
+    },
+  });
+
+  pi.registerCommand("del-model", {
+    description: "删除一个云端模型：/del-model <模型名>",
+    handler: async (args: string, ctx: any) => {
+      const id = args.trim();
+      if (!id) {
+        ctx.ui.notify("用法: /del-model <模型名>", "info");
+        return;
+      }
+      const list = cloudModels().filter((m: any) => m.id !== id);
+      saveCloudModels(list);
+      try {
+        pi.unregisterProvider(`cloud:${id}`);
+      } catch {}
+      try {
+        ctx.modelRegistry.unregisterProvider(`cloud:${id}`);
+      } catch {}
+      ctx.ui.notify(`已删除云端模型「${id}」。`, "info");
+    },
+  });
+
+  pi.registerCommand("model", {
+    description: "切换模型：本地 尘 或已添加的云端模型",
+    handler: async (_args: string, ctx: any) => {
+      const list = cloudModels();
+      const options = ["本地 尘 (llama-server)"];
+      for (const m of list) options.push(`云端: ${m.id} (${m.baseUrl})`);
+      const choice = await ctx.ui.select(
+        "选择模型（切到云端时内容会发送给该服务商，默认不带之前的聊天记录）",
+        options,
+      );
+      if (!choice) return;
+      if (choice.startsWith("本地")) {
+        const model = ctx.modelRegistry.find("chen", "尘");
+        if (!model) {
+          ctx.ui.notify("找不到本地模型 尘", "error");
+          return;
+        }
+        const ok = await pi.setModel(model);
+        if (!ok) {
+          ctx.ui.notify("切换本地模型失败（缺少认证或模型未加载）", "error");
+          return;
+        }
+        const st = readJson<any>(stateFile(), {});
+        st.selectedCloud = "";
+        writeJson(stateFile(), st);
+        ctx.ui.notify("已切换到本地模型 尘。", "info");
+        return;
+      }
+      const id = choice.replace(/^云端:\s*/, "").split(" ")[0];
+      const m = list.find((x: any) => x.id === id);
+      if (!m) return;
+      ctx.ui.notify("⚠ 云端模型：接下来的对话内容会发送到该服务商。", "warning");
+      try {
+        pi.registerProvider(`cloud:${m.id}`, providerConfigFor(m));
+      } catch {}
+      try {
+        ctx.modelRegistry.registerProvider(`cloud:${m.id}`, providerConfigFor(m));
+      } catch {}
+      const st = readJson<any>(stateFile(), {});
+      st.selectedCloud = m.id;
+      writeJson(stateFile(), st);
+      ctx.ui.notify("已切换到云端模型并新建会话（不带之前的聊天记录）。", "info");
+      try {
+        await ctx.newSession({
+          withSession: async (newCtx: any) => {
+            const model = newCtx.modelRegistry.find(`cloud:${m.id}`, m.id);
+            if (model) await pi.setModel(model);
+          },
+        });
+      } catch {
+        const model = ctx.modelRegistry.find(`cloud:${m.id}`, m.id);
+        if (model) await pi.setModel(model);
+      }
     },
   });
 }

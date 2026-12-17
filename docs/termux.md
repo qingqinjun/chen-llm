@@ -240,6 +240,16 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 - `--flash-attn on`、`--ubatch-size 512`、KV 用 `q4_0` 已在默认参数中；1M 上下文按需保留（`CHEN_CTX=16384 chen` 可减小内存占用）。
 - 如果仍然慢：先确认没有在 `/thinking high/max`；检查 `chen --status` 是否复用了另一个环境的旧服务（旧服务可能没带 `--reasoning off`）。
 
+
+
+## 12. 上下文/线程调整与云端模型（新）
+
+- 默认 `--ctx-size 328000`、`--threads 2`；`/ctx N`、`/t N` 会写入 `~/.config/chen/state.json` 并自动重启 llama-server，然后以同一会话文件 `pi --session <file>` 恢复，聊天记录保留。
+- 启动/重启失败（内存不足等）时自动退回 16384（或上一次可用值 `lastGoodCtx`），并在状态与启动提示中告知。
+- `/add-model` 添加 OpenAI 兼容云端模型：Base URL、模型名、API Key（输入不回显，写入 `~/.config/chen/models.json` 600 权限，加入 `.gitignore` 的本机配置不在仓库中）。
+- `/model` 切换本地/云端；切换到云端会显示“内容会发送给该服务商”的警告，并默认 `ctx.newSession()` 新建会话，不携带之前的聊天记录。
+- 需要 `~/.config/chen/` 下 `api-keys.txt`（本地 key）、`state.json`（ctx/threads/resumeSession）、`models.json`（云端模型与 key）等；不会进入 Git。
+
 ## 11. 身份提示（“我是尘”）
 
 基座模型权重里没有“尘”这个身份；不告诉它名字时，它可能把用户说的“chen”当成用户的名字。
@@ -251,3 +261,12 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
   ```
   Cherry Studio 发送的请求若没有 system 消息，llama-server 会用官方模板默认的通用 system 提示，所以不会自动知道“尘”。
 - 真正把身份写进模型权重需要等 LoRA 微调完成；当前只是提示词层面的身份。
+
+## 13. 新功能验证记录
+
+- `/ctx` `/t`：在 RPC 模式实测 `/ctx 65536` 会写入 `~/.config/chen/state.json`（requestedCtx=65536, restartPending=true）、`restart.pending`，并退出 Pi；`start.sh` 端到端模拟（伪 llama-server + 伪 pi）验证重启 llama-server 用新 ctx/threads，并以 `--session <原会话文件>` 重新进入 Pi（聊天记录保留，已实测）。
+- 回退：`maestro.sh` 模拟测试（伪 llama-server 对 ctx=999 返回内存不足）：自动回退 16384，`state.json` 记录 lastGoodCtx/fallbackNotice；start.sh 会打印回退提示。
+- `/add-model`（RPC 模式）：输入三项后写入 `~/.config/chen/models.json`（600 权限）并注册为 `cloud:<id>`；隐藏输入在 TUI 中显示为圆点（`askSecret`），不回显明文；RPC 模式用 extension_ui_response 提供。
+- `/model`（RPC 模式）：切到云端后当前模型变为 `cloud:<id>`，`ctx.newSession()` 新建会话（get_messages 为空，不带之前记录），并显示“内容会发送给该服务商”的警告；切回本地恢复 chen/尘。
+- 所有本机配置写入 `~/.config/chen/`（api-keys.txt / models.json / state.json / restart.pending，权限 600），`.gitignore` 已排除 `.config/chen/`、`*.json` 之外不会进 Git。
+- 未实测：Termux 真机上以上流程（仅 Ubuntu 容器 + 模拟环境验证）；云模型实际 API 调用（未提供真实云端 key）。

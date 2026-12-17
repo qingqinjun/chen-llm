@@ -44,6 +44,11 @@ adapter_config*
 *.lora
 *.lora.gz
 
+# --- local chen config (cloud model API keys, secrets) --------
+.config/chen/
+chen-config.json
+cloud-models.json
+
 # --- local MCP / Pi project config (may contain secrets) -------
 .pi/
 mcp.json

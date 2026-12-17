@@ -116,6 +116,9 @@ case "$ACTION" in
     fi
     echo "仓库目录: ${REPO_ROOT}"
     echo "配置目录: ${CONFIG_DIR}"
+    if [ -f "$CONFIG_DIR/state.json" ]; then
+      echo "状态: $(tr -d '\n' < "$CONFIG_DIR/state.json" | cut -c1-200)"
+    fi
     exit 0 ;;
   exit)
     # Ask a running Pi to quit gracefully via its /exit extension command.

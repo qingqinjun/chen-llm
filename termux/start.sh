@@ -14,9 +14,9 @@
 # Environment:
 #   CHEN_MODEL=/path/to/model.gguf       exact GGUF file (overrides discovery)
 #   CHEN_MODEL_DIR=/storage/emulated/0/AI模型   directory scanned for *.gguf
-#   CHEN_CTX=1048576                    llama-server --ctx-size (1M, matches models.json)
+#   CHEN_CTX=328000                     llama-server --ctx-size (default 328000; fallback 16384)
 #   CHEN_PORT=8080                      local port (default saved by deploy.sh)
-#   CHEN_THREADS=<nproc>                CPU threads
+#   CHEN_THREADS=2                      CPU threads (default 2)
 #   CHEN_LLAMA_SERVER=/path/to/llama-server   override binary
 #   CHEN_KEEP_SERVER=1                  do not stop llama-server when Pi exits
 #   CHEN_THINKING=off|low|high|max      startup thinking level for Pi (default: off)
@@ -46,7 +46,16 @@ if [ -z "${PI_CODING_AGENT_DIR:-}" ] && [ -f "$CONFIG_DIR/pi-agent-dir" ]; then
   export PI_CODING_AGENT_DIR="$(cat "$CONFIG_DIR/pi-agent-dir" 2>/dev/null || true)"
 fi
 CHEN_PORT="${CHEN_PORT:-8080}"
-CHEN_CTX="${CHEN_CTX:-1048576}"
+json_state_get() {
+  # json_state_get KEY DEFAULT -> reads ~/.config/chen/state.json (empty if missing)
+  [ -f "$CONFIG_DIR/state.json" ] || { printf '%s' "$2"; return; }
+  local v
+  v="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const v=d[process.argv[2]];if(v!==undefined&&v!==null)process.stdout.write(String(v))}catch(e){}' "$CONFIG_DIR/state.json" "$1" 2>/dev/null || true)"
+  if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$2"; fi
+}
+json_get_ctx_or_default() { json_state_get requestedCtx "$(json_state_get ctx "$1")"; }
+json_get_t_or_default() { json_state_get requestedThreads "$(json_state_get threads "$1")"; }
+CHEN_CTX="${CHEN_CTX:-$(json_get_ctx_or_default 328000)}"
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
 # Pick the number of "big" CPU cores from cpu_capacity when the kernel exposes
 # it (avoid dragging the 2 little cores into every sync). Fall back to nproc.
@@ -66,7 +75,7 @@ detect_threads() {
   fi
   if [ "$count" -ge 2 ]; then echo "$count"; else nproc 2>/dev/null || echo 4; fi
 }
-CHEN_THREADS="${CHEN_THREADS:-$(detect_threads)}"
+CHEN_THREADS="${CHEN_THREADS:-$(json_get_t_or_default 2)}"
 
 # ---- locate the model GGUF -------------------------------------------------
 MODEL=""
@@ -153,6 +162,21 @@ try {
 NODE_KEYS
 fi
 
+# Let the Pi extension know we are running under the launcher (so it only asks for
+# a restart and lets us do llama-server restart + session resume together).
+mkdir -p "$CONFIG_DIR"
+echo "$$" > "$CONFIG_DIR/launcher.pid"
+# Keep a copy of maestro.sh in the config dir for the extension if needed.
+if [ -f "$REPO_ROOT/termux/maestro.sh" ]; then cp -f "$REPO_ROOT/termux/maestro.sh" "$CONFIG_DIR/maestro.sh" 2>/dev/null || true; chmod +x "$CONFIG_DIR/maestro.sh" 2>/dev/null || true; fi
+# Extension needs to know the ctx/threads defaults.
+cat > "$CONFIG_DIR/chen.env" <<EOF
+CHEN_CTX=$CHEN_CTX
+CHEN_THREADS=$CHEN_THREADS
+CHEN_PORT=$CHEN_PORT
+CHEN_REPO_ROOT=$REPO_ROOT
+EOF
+chmod 600 "$CONFIG_DIR/chen.env" 2>/dev/null || true
+
 # ---- locate llama-server ---------------------------------------------------
 LLAMA_BIN="${CHEN_LLAMA_SERVER:-${LLAMA_SERVER:-}}"
 if [ -z "$LLAMA_BIN" ] && [ -f "$CONFIG_DIR/llama-server-path" ]; then
@@ -170,64 +194,46 @@ if ls "$LIBDIR"/libllama*.so* >/dev/null 2>&1; then
   export LD_LIBRARY_PATH="$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
-# ---- maybe reuse an already-running server on this port --------------------
+# ---- start or reuse llama-server via maestro (fallback on failure) ---------
 SERVER_PID=""
+HEALTHY=0
 if curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" 2>/dev/null | grep -q '"ok"'; then
-  echo "[info] A server is already healthy on 127.0.0.1:${CHEN_PORT}; reusing it."
-  if [ "${CHEN_WARMUP:-1}" = "1" ]; then
-    curl -s --max-time 60 "http://127.0.0.1:${CHEN_PORT}/v1/chat/completions" \
-      -H 'Content-Type: application/json' \
-      -d '{"model":"尘","messages":[{"role":"user","content":"hi"}],"max_tokens":1,"temperature":0,"stream":false}' -o /dev/null 2>/dev/null || true
+  HEALTHY=1
+  # reuse: but only if the running server already has the requested ctx
+  RUN_CTX="$(curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
+  if [ -n "$RUN_CTX" ] && [ "$RUN_CTX" != "$CHEN_CTX" ]; then
+    HEALTHY=0
+  else
+    echo "[info] A server is already healthy on 127.0.0.1:${CHEN_PORT} (ctx=$RUN_CTX); reusing it."
   fi
-else
-  LOG="${CHEN_LOG:-$HOME_DIR/.local/state/chen/llama-server.log}"
-  mkdir -p "$(dirname "$LOG")"
-  echo "Starting llama-server on 127.0.0.1:${CHEN_PORT} (ctx=${CHEN_CTX}, log=${LOG}) ..."
-  "$LLAMA_BIN" \
-    --model "$MODEL" \
-    --alias "尘" \
-    --host 127.0.0.1 --port "$CHEN_PORT" \
-    --ctx-size "$CHEN_CTX" \
-    --parallel 1 \
-    --threads "${CHEN_THREADS:-6}" --threads-batch "${CHEN_THREADS:-6}" \
-    --cache-type-k "${CHEN_KV_TYPE:-q4_0}" --cache-type-v "${CHEN_KV_TYPE:-q4_0}" \
-    --jinja \
-    --reasoning off \
-    --no-reasoning-preserve \
-    --flash-attn on \
-    "${API_KEY_ARGS[@]}" \
-    --no-warmup \
-    > "$LOG" 2>&1 &
-  SERVER_PID=$!
+fi
 
-  cleanup() {
-    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
-      if [ "${CHEN_KEEP_SERVER:-0}" = "1" ]; then
-        echo "[info] Leaving llama-server running (PID $SERVER_PID)."
-      else
-        kill "$SERVER_PID" 2>/dev/null || true
-        wait "$SERVER_PID" 2>/dev/null || true
-      fi
-    fi
-  }
-  trap cleanup EXIT INT TERM
-
-  READY=0
-  for _ in $(seq 1 180); do
-    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-      echo "[ERROR] llama-server exited before becoming ready. Log tail:" >&2
-      tail -n 40 "$LOG" >&2 || true
-      exit 1
-    fi
-    if curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" 2>/dev/null | grep -q '"ok"'; then
-      READY=1
-      break
-    fi
-    sleep 2
-  done
-  if [ "$READY" != "1" ]; then
-    echo "[ERROR] Timed out waiting for llama-server. See $LOG" >&2
+if [ "$HEALTHY" != "1" ]; then
+  MAESTRO="$REPO_ROOT/termux/maestro.sh"
+  if [ ! -f "$MAESTRO" ]; then
+    echo "[ERROR] missing $MAESTRO" >&2; exit 1
+  fi
+  set +e
+  CHEN_PORT="$CHEN_PORT" CHEN_CTX="$CHEN_CTX" CHEN_THREADS="$CHEN_THREADS" CHEN_MODEL="$MODEL"     CHEN_REQUIRE_AUTH="$AUTH_ENABLED" CHEN_MODEL_DIR="$MODEL_DIR" bash "$MAESTRO" start "$CHEN_CTX" "$CHEN_THREADS"
+  mrc=$?
+  set -e
+  if [ "$mrc" != "0" ] && [ "$mrc" != "2" ]; then
+    echo "[ERROR] llama-server failed to start. Log tail:" >&2
+    tail -n 40 "$CONFIG_DIR/llama-server.log" 2>/dev/null >&2 || true
     exit 1
+  fi
+  if [ "$mrc" = "2" ]; then
+    # fallback used: reload effective values from state.json
+    CHEN_CTX="$(json_state_get ctx "$CHEN_CTX")"
+    CHEN_THREADS="$(json_state_get threads "$CHEN_THREADS")"
+    FB_MSG="$(json_state_get fallbackNotice "")"
+    echo "[提示] $FB_MSG" >&2
+    if [ -t 1 ]; then
+      echo "______________________"
+      echo "$FB_MSG"
+      echo "目前已用上下文 ${CHEN_CTX}、线程 ${CHEN_THREADS} 启动。可稍后用 /ctx ${CHEN_CTX} 或 /t 调整。"
+      echo "￣￣￣￣￣￣￣￣￣￣"
+    fi
   fi
 fi
 
@@ -248,8 +254,8 @@ if [ -t 1 ]; then
   echo "  上下文: ${CHEN_CTX} tokens"
   echo "  思考档位: off / low / high / max   (在 Pi 里输入 /thinking 切换)"
   echo "  鉴权: $([ "$AUTH_ENABLED" = "1" ] && echo "已启用（API key 必需；chen --list-keys / /create-key）" || echo "已关闭（CHEN_REQUIRE_AUTH=0）")"
-  echo "  常用: /model 选择模型  /thinking 切换思考  /mcp MCP  /help 帮助"
-  echo "        /create-key <名字> 生成 API key (Cherry Studio 等)   /exit 退出并关闭 chen"
+  echo "  常用: /model 选择模型  /ctx 改上下文  /t 改线程  /thinking 切换思考"
+  echo "        /add-model 添加云端  /create-key <名字> 生成 API key  /exit 退出并关闭 chen"
   echo "=============================================================="
   echo
 fi
@@ -274,7 +280,60 @@ fi
 
 # Default thinking level: off (fast on CPU).  Override: CHEN_THINKING=low|high|max.
 THINKING="${CHEN_THINKING:-off}"
-echo "Starting Pi with provider 'chen', model '尘', thinking '${THINKING}' ..."
-# Not 'exec': the EXIT trap should stop the background llama-server we started.
-pi --provider chen --model "尘" --thinking "$THINKING" "$@"
+PENDING_RESTART="$CONFIG_DIR/restart.pending"
+STATE_FILE="$CONFIG_DIR/state.json"
+
+while true; do
+  echo "Starting Pi with provider 'chen', model '尘', thinking '${THINKING}' ..."
+  # Not 'exec': the EXIT trap should stop the background llama-server we started.
+  set +e
+  pi --provider chen --model "尘" --thinking "$THINKING" "$@"
+  pi_rc=$?
+  set -e
+
+  # Did the extension ask for a restart (ctx/threads changed)?  Keep the session file.
+  if [ -f "$PENDING_RESTART" ] && command -v node >/dev/null 2>&1; then
+    REQ_CTX="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d.ctx)console.log(d.ctx)}catch(e){}' "$PENDING_RESTART" 2>/dev/null || true)"
+    REQ_THREADS="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d.threads)console.log(d.threads)}catch(e){}' "$PENDING_RESTART" 2>/dev/null || true)"
+    if [ -n "$REQ_CTX" ] || [ -n "$REQ_THREADS" ]; then
+      rm -f "$PENDING_RESTART"
+      # clear one-shot restart markers
+      if [ -f "$STATE_FILE" ] && command -v node >/dev/null 2>&1; then
+        STATE_FILE="$STATE_FILE" node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8"));d.restartPending=false;delete d.restartReason;fs.writeFileSync(process.env.STATE_FILE,JSON.stringify(d,null,2)+"\n")}catch(e){}' 2>/dev/null || true
+      fi
+      N_CTX="${REQ_CTX:-$CHEN_CTX}"; N_THREADS="${REQ_THREADS:-$CHEN_THREADS}"
+      echo "[chen] 上下文/线程已改为 ctx=${N_CTX} threads=${N_THREADS}，正在重启 llama-server（保留聊天记录）..."
+      set +e
+      CHEN_PORT="$CHEN_PORT" CHEN_CTX="$N_CTX" CHEN_THREADS="$N_THREADS" CHEN_MODEL="$MODEL"         CHEN_REQUIRE_AUTH="$AUTH_ENABLED" CHEN_MODEL_DIR="$MODEL_DIR" bash "$REPO_ROOT/termux/maestro.sh" restart "$N_CTX" "$N_THREADS"
+      mrc2=$?
+      set -e
+      if [ "$mrc2" = "0" ] || [ "$mrc2" = "2" ]; then
+        CHEN_CTX="$(json_state_get ctx "$N_CTX")"
+        CHEN_THREADS="$(json_state_get threads "$N_THREADS")"
+        FALLBACK_MSG="$(json_state_get fallbackNotice "")"
+        if [ "$mrc2" = "2" ] && [ -n "$FALLBACK_MSG" ]; then
+          echo "[提示] $FALLBACK_MSG"
+          echo "[提示] 你可以用 /ctx 328000 再次尝试。"
+        fi
+        # Resume the SAME session file (chat history preserved)
+        SESSION_FILE="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d.resumeSession)console.log(d.resumeSession)}catch(e){}' "$STATE_FILE" 2>/dev/null || true)"
+        if [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ]; then
+          echo "[chen] 重新进入 Pi（恢复会话）..."
+          set +e
+          pi --provider chen --model "尘" --thinking "$THINKING" --session "$SESSION_FILE"
+          pi_rc=$?
+          set -e
+          continue
+        else
+          echo "[chen] 找不到会话文件，使用新会话继续。"
+          continue
+        fi
+      else
+        echo "[ERROR] 重启 llama-server 失败，保持退出。" >&2
+        exit 1
+      fi
+    fi
+  fi
+  exit "$pi_rc"
+done
 

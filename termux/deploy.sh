@@ -48,6 +48,8 @@ fi
 CHEN_PORT="${CHEN_PORT:-8080}"
 PI_VERSION="${PI_VERSION:-1.10.0}"
 CHEN_PI_CONTEXT="${CHEN_PI_CONTEXT:-1000000}"
+CHEN_DEFAULT_CTX="${CHEN_DEFAULT_CTX:-328000}"
+CHEN_DEFAULT_THREADS="${CHEN_DEFAULT_THREADS:-2}"
 CHEN_PI_MAX_TOKENS="${CHEN_PI_MAX_TOKENS:-300000}"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="$HOME/.config/chen"
@@ -144,6 +146,10 @@ mkdir -p "$CONFIG_DIR"
 printf '%s\n' "$LLAMA_BIN" > "$CONFIG_DIR/llama-server-path"
 printf '%s\n' "$CHEN_PORT" > "$CONFIG_DIR/port"
 printf '%s\n' "$AGENT_DIR" > "$CONFIG_DIR/pi-agent-dir"
+if [ -f "$REPO_ROOT/termux/maestro.sh" ]; then
+  cp -f "$REPO_ROOT/termux/maestro.sh" "$CONFIG_DIR/maestro.sh"
+  chmod +x "$CONFIG_DIR/maestro.sh" 2>/dev/null || true
+fi
 
 # ---- 4. Pi models.json -----------------------------------------------------
 echo "==> [4/4] Writing Pi models.json (provider 'chen', model '尘')"
