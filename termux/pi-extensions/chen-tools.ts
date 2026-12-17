@@ -177,6 +177,40 @@ function agentDir(): string {
   return envVal("PI_CODING_AGENT_DIR", path.join(os.homedir(), ".pi", "agent"));
 }
 
+// Keep Pi's model metadata (models.json contextWindow) in sync with the real
+// llama-server --ctx-size, so the status line and compaction use the right size.
+function syncModelsContextWindow(ctxSize: number): void {
+  try {
+    const ad = agentDir();
+    const mf = path.join(ad, "models.json");
+    if (!fs.existsSync(mf)) return;
+    const data = readJson<any>(mf, null);
+    if (!data || !data.providers || !data.providers.chen) return;
+    const models = data.providers.chen.models;
+    if (!Array.isArray(models)) return;
+    let changed = false;
+    for (const m of models) {
+      if (m && m.id === "尘" && Number(m.contextWindow) !== ctxSize) {
+        m.contextWindow = ctxSize;
+        changed = true;
+      }
+    }
+    if (changed) {
+      // preserve original permissions of models.json (usually 644 user-owned)
+      let mode = 0o644;
+      try {
+        mode = fs.statSync(mf).mode & 0o777;
+      } catch {}
+      const tmp = mf + ".tmp." + process.pid;
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+      try {
+        fs.chmodSync(tmp, mode);
+      } catch {}
+      fs.renameSync(tmp, mf);
+    }
+  } catch {}
+}
+
 // Hidden key input (TUI only). The typed characters are never echoed or stored
 // in the session; only the final value is returned.
 async function askSecret(ctx: any, title: string): Promise<string | undefined> {
@@ -245,6 +279,11 @@ export default function (pi: any) {
   // Register saved cloud models + restore the selected model at session start.
   pi.on("session_start", async (_event: any, ctx: any) => {
     const st0 = readJson<any>(stateFile(), {});
+    // ensure Pi's status line matches the actual llama-server context
+    try {
+      const cur0 = readCurrentCtxThreads();
+      syncModelsContextWindow(cur0.ctx);
+    } catch {}
     if (st0.fallbackNotice) {
       try {
         ctx.ui.notify(String(st0.fallbackNotice), "warning");
@@ -381,6 +420,7 @@ export default function (pi: any) {
         return "";
       }
     })();
+    syncModelsContextWindow(newCtx);
     ctx.ui.notify(`正在修改：上下文 ${newCtx}，线程 ${newT}。\n正在退出 Pi，随后自动重启 llama-server 并恢复当前会话（保留聊天记录）...`, "info");
     // Write request first so the chen launcher sees it after Pi exits.
     st.requestedCtx = newCtx;

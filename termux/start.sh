@@ -76,6 +76,27 @@ detect_threads() {
   if [ "$count" -ge 2 ]; then echo "$count"; else nproc 2>/dev/null || echo 4; fi
 }
 CHEN_THREADS="${CHEN_THREADS:-$(json_get_t_or_default 2)}"
+# Keep Pi's models.json contextWindow in sync with the real llama-server ctx.
+sync_pi_context() {
+  local ctx="$1"
+  [ -n "$AGENT_DIR" ] || return 0
+  local mf="$AGENT_DIR/models.json"
+  [ -f "$mf" ] && command -v node >/dev/null 2>&1 || return 0
+  MODELS_FILE="$mf" NEW_CTX="$ctx" node -e '
+    const fs=require("fs");
+    const f=process.env.MODELS_FILE, n=Number(process.env.NEW_CTX);
+    try{
+      const d=JSON.parse(fs.readFileSync(f,"utf8"));
+      const p=d.providers&&d.providers.chen; if(!p||!Array.isArray(p.models))process.exit(0);
+      let ch=false;
+      for(const m of p.models){ if(m&&m.id==="尘"&&Number(m.contextWindow)!==n){m.contextWindow=n;ch=true;} }
+      if(ch){
+        let mode=0o644; try{mode=fs.statSync(f).mode&0o777}catch(e){}
+        const t=f+".tmp."+process.pid; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); try{fs.chmodSync(t,mode)}catch(e){}; fs.renameSync(t,f);
+      }
+    }catch(e){}
+  ' 2>/dev/null || true
+}
 
 # ---- locate the model GGUF -------------------------------------------------
 MODEL=""
@@ -237,6 +258,7 @@ if [ "$HEALTHY" != "1" ]; then
   fi
 fi
 
+sync_pi_context "$CHEN_CTX"
 echo "llama-server is ready: http://127.0.0.1:${CHEN_PORT} (OpenAI API at /v1)"
 echo "Web UI (optional): http://127.0.0.1:${CHEN_PORT}"
 
@@ -311,6 +333,7 @@ while true; do
         CHEN_CTX="$(json_state_get ctx "$N_CTX")"
         CHEN_THREADS="$(json_state_get threads "$N_THREADS")"
         FALLBACK_MSG="$(json_state_get fallbackNotice "")"
+        sync_pi_context "$CHEN_CTX" # after restart
         if [ "$mrc2" = "2" ] && [ -n "$FALLBACK_MSG" ]; then
           echo "[提示] $FALLBACK_MSG"
           echo "[提示] 你可以用 /ctx 328000 再次尝试。"

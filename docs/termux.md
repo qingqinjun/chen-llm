@@ -244,7 +244,7 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 
 ## 12. 上下文/线程调整与云端模型（新）
 
-- 默认 `--ctx-size 328000`、`--threads 2`；`/ctx N`、`/t N` 会写入 `~/.config/chen/state.json` 并自动重启 llama-server，然后以同一会话文件 `pi --session <file>` 恢复，聊天记录保留。
+- 默认 `--ctx-size 328000`、`--threads 2`；`/ctx N`、`/t N` 会写入 `~/.config/chen/state.json` 并自动重启 llama-server，然后以同一会话文件 `pi --session <file>` 恢复，聊天记录保留。**models.json 的 contextWindow 会同步改为实际上下文**（Pi 顶部状态栏显示的 `N% / ctx` 才与 llama-server 一致；启动、/ctx 和回退时都会同步）。
 - 启动/重启失败（内存不足等）时自动退回 16384（或上一次可用值 `lastGoodCtx`），并在状态与启动提示中告知。
 - `/add-model` 添加 OpenAI 兼容云端模型：Base URL、模型名、API Key（输入不回显，写入 `~/.config/chen/models.json` 600 权限，加入 `.gitignore` 的本机配置不在仓库中）。
 - `/model` 切换本地/云端；切换到云端会显示“内容会发送给该服务商”的警告，并默认 `ctx.newSession()` 新建会话，不携带之前的聊天记录。
