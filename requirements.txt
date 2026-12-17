@@ -1,0 +1,32 @@
+# Python dependencies for the fine-tuning / export side.
+#
+# LLaMA-Factory is not installed from PyPI here; use the fork recommended by the
+# base-model authors (it already registers the Spark chat template):
+#
+#   git clone https://github.com/XHToken/LlamaFactory
+#   cd LlamaFactory
+#   pip install -e ".[torch,metrics]"
+#   pip install -r /path/to/chen-llm/requirements.txt
+#
+# Python >= 3.11 is required by LLaMA-Factory 0.9.x.
+# GPU with bf16 support is strongly recommended for training a 4B model.
+
+# The Spark-X2.6-4B model card asks for this exact version. Newer 5.x releases
+# have had weight-reinitialization bugs with this model's remote code; do not
+# bump this pin without checking the model card again.
+transformers==4.57.1
+
+# Versions within the ranges declared by the XHToken/LlamaFactory fork.
+# Install LLaMA-Factory first; pip will keep compatible versions if already present.
+torch>=2.4.0
+accelerate>=1.3.0,<=1.11.0
+peft>=0.18.0,<=0.18.1
+trl>=0.18.0,<=0.24.0
+datasets>=2.16.0,<=4.0.0
+
+# Optional helpers
+safetensors
+huggingface_hub
+
+# GGUF conversion / quantization are done with a separate llama.cpp checkout.
+# See docs/training_and_export.md.

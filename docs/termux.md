@@ -1,0 +1,165 @@
+# Termux 本地部署（Pi + llama.cpp）
+
+本页说明如何在 Android 的 Termux 里部署本地模型「尘」并进入 Pi coding agent。
+**脚本没有在真实 Termux 手机上实跑过**——请先看文末「验证状态」表。
+
+## 1. 前置
+
+- 从 F-Droid 或 GitHub Releases 安装 Termux（避免过旧的商店版本）。
+- 如果模型放在共享存储 `/storage/emulated/0/AI模型/`，先授权存储访问：
+  ```bash
+  termux-setup-storage
+  ```
+- 需要能访问 GitHub / npm（国内网络可能需要自备代理；脚本未内置代理配置）。
+
+## 2. 克隆仓库并部署
+
+```bash
+pkg install -y git
+git clone https://github.com/qingqinjun/chen-llm.git
+cd chen-llm
+
+bash termux/deploy.sh
+```
+
+`deploy.sh` 会：
+
+1. `pkg install -y nodejs curl git`，并尝试 `pkg install -y llama-cpp`；
+2. 检查 Node.js 版本（Pi 要求 **>= 22.19**）；
+3. `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0`（版本可用 `PI_VERSION` 覆盖）；
+4. 检查 `llama-server`/`libllama` 是否包含 `spark2_5` 架构支持；若没有（或未安装），则安装 `git cmake make clang` 并从源码构建最新 llama.cpp（默认目录 `~/.local/src/llama.cpp`，可用 `LLAMA_SRC` 覆盖），产物路径写入 `~/.config/chen/llama-server-path`；
+5. 如果 `~/.pi/agent/models.json` 已存在，先备份为 `models.json.bak.<时间戳>`，再合并写入本地 provider `chen`（保留其他 provider）。
+
+可覆盖的环境变量：
+
+```bash
+CHEN_PORT=8080                    # 本地端口
+CHEN_PI_CONTEXT=1000000           # 写进 models.json 的 contextWindow
+CHEN_PI_MAX_TOKENS=300000         # 写进 models.json 的 maxTokens
+PI_VERSION=1.10.0                 # Pi 版本
+PI_CODING_AGENT_DIR=$HOME/.pi/agent
+LLAMA_SERVER=/path/to/llama-server
+LLAMA_SRC=$HOME/.local/src/llama.cpp
+```
+
+## 3. 放置模型（脚本不包含模型文件）
+
+默认会在 `/storage/emulated/0/AI模型/` 下递归寻找 `*.gguf`，优先选择文件名含 `chen` 或 `尘` 的文件，否则取找到的第一个。可把 GGUF 放到该目录下任意子目录，例如：
+
+```bash
+mkdir -p "/storage/emulated/0/AI模型"
+# 把你的 GGUF（如 chen-Q4_K_M.gguf）复制或下载到该目录
+```
+
+也可以显式指定：
+
+```bash
+CHEN_MODEL="/storage/emulated/0/AI模型/你的模型.gguf" bash termux/start.sh
+# 或：bash termux/start.sh /path/to/model.gguf
+# 或：CHEN_MODEL_DIR=/path/to/models bash termux/start.sh
+```
+
+## 4. 启动
+
+```bash
+bash termux/start.sh
+```
+
+流程：
+
+1. 后台启动 `llama-server`：
+   ```text
+   --model <gguf> --alias 尘 --host 127.0.0.1 --port 8080
+   --ctx-size 16384 --parallel 1 --threads <nproc> --jinja --no-warmup
+   ```
+   `--ctx-size` 默认 **16384**，用 `CHEN_CTX=...` 可改（例如 `CHEN_CTX=32768 bash termux/start.sh`）。
+2. 轮询 `/health`，就绪后前台启动：
+   ```bash
+   pi --provider chen --model "尘"
+   ```
+3. Pi 退出时，脚本会停掉由它启动的 `llama-server`；设置 `CHEN_KEEP_SERVER=1` 可保留后台服务。
+4. 若端口上已有 `/health` 正常的服务，`start.sh` 会复用它而不重复启动。
+
+日志：`~/.local/state/chen/llama-server.log`。
+浏览器也可直接打开 `http://127.0.0.1:8080` 使用 llama-server 自带的 Llama Chat。
+
+## 5. deploy.sh 写入的 Pi 配置（`~/.pi/agent/models.json`）
+
+格式依据 Pi 1.10.0 官方 `models-configuration.md` / `models.schema.json`：
+
+```json
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "chen": {
+      "name": "尘 (local llama.cpp)",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "local-no-key",
+      "models": [
+        {
+          "id": "尘",
+          "name": "尘",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 300000,
+          "thinkingLevelMap": {
+            "minimal": null,
+            "medium": null,
+            "xhigh": null,
+            "low": "low",
+            "high": "high",
+            "max": "high"
+          },
+          "compat": {
+            "thinkingFormat": "chat-template",
+            "chatTemplateKwargs": {
+              "enable_thinking": { "$var": "thinking.enabled" },
+              "reasoning_effort": { "$var": "thinking.effort", "omitWhenOff": true }
+            },
+            "maxTokensField": "max_tokens",
+            "supportsReasoningEffort": false
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### 上下文 / 思考等级 / 输入输出
+
+- **上下文 = 1m**：`contextWindow` 设为 `1000000`（底座的 `max_position_embeddings=1048576` 支持该量级）。
+- **最大输出 = 300k**：`maxTokens` 设为 `300000`。
+- **思考四档 = off / low / high / max**：
+  - `thinkingLevelMap` 把 `minimal`、`medium`、`xhigh` 设为 `null` 隐藏，只保留 `off`、`low`、`high`、`max`。
+  - 请求通过 `chat_template_kwargs.enable_thinking` 与 `reasoning_effort` 传给 llama-server（`thinkingFormat: "chat-template"`）。
+  - 官方 Spark 模板只接受 `low` / `high`，因此 **`max` 映射为 `high`**（界面可选 max，但实际请求与 high 相同）。这是模板限制，不是配置笔误。
+- **输入 = 100k**：Pi 的 `models.json` schema **没有独立的输入 token 上限字段**（只有 `contextWindow`、`maxTokens`，以及按字节计的 `inputLimits.maxRequestBytes`）。所以“输入 100k”无法在该文件中表达/强制，脚本没有伪造这个字段；如需硬性输入上限，需要额外的代理或 Pi 扩展（本项目未提供、未测试）。
+- **运行时上下文不一致提醒**：`models.json` 写的是 1m，但 `start.sh` 的 `llama-server --ctx-size` 默认只有 **16384**（手机内存限制）。这意味着 Pi 会以为可用 1m，实际 server 只接受 16k；长对话可能被 server 截断/报错。要真正用更长上下文，需同时提高 `CHEN_CTX` 并确保设备内存足够（例如 `CHEN_CTX=1048576` 对 4B Q4_K_M + KV 需要大量内存，手机上不现实）。也可在部署时用 `CHEN_PI_CONTEXT=16384` 生成与 runtime 一致的 models.json。
+- 修改 `~/.pi/agent/models.json` 后可在 Pi 里打开 `/model` 重新加载；查看模型列表可用 `pi --list-models`。
+- 首次进入 Pi 后可用 `/model` 选 provider `chen` / 模型 `尘`，用 `/thinking` 切四档思考等级。
+
+## 6. MCP（Pi 原生，无需额外扩展）
+
+Pi 1.10.0 内置 MCP 支持（`@earendil-works/pi-mcp` 已作为其依赖安装），**不需要安装 MCP 扩展**。详见 [docs/mcp.md](mcp.md)。
+
+## 7. 验证状态（重要）
+
+| 项目 | 状态 |
+| --- | --- |
+| Pi 1.10.0 `models.json` 字段、`thinkingLevelMap`、`chat-template` kwargs 语义 | 已对照官方文档/schema 核对（2026-12-17） |
+| `models.json` 生成逻辑（Node 片段） | 已在本机 Node.js 环境单独验证语法、输出与保留已有 provider 的合并行为 |
+| `bash -n` 检查 `termux/deploy.sh`、`termux/start.sh` | 已完成（语法通过） |
+| 临时安装 Pi 1.10.0 后加载生成的 `models.json`（`pi --list-models`） | 已在 Ubuntu 24.04 aarch64（非 Termux）验证：显示 provider `chen` / model `尘`、context 1M、max-out 300K、thinking yes |
+| Pi 与本地 llama-server 的一次非交互对话（`--print --thinking off`） | 已在 Ubuntu proot（非 Termux）验证成功返回「你好。」；Termux 环境未测 |
+| 在真实 Termux 中 `pkg install nodejs/llama-cpp` | **未实测** |
+| 在 Termux 中 `npm install -g @earendil-works/pi-coding-agent` | **未实测** |
+| Termux `llama-cpp` 是否包含 `spark2_5` 支持 | **未实测**（脚本用二进制字符串检测，不支持则源码编译） |
+| Termux 中源码编译 llama.cpp 回退路径 | **未实测** |
+| Termux 中 `start.sh` 启动 llama-server 并进入 `pi` 的完整链路 | **未实测** |
+| pi 与本地 llama-server 的实际工具调用/MCP 联调 | **未实测**（模型工具调用能力取决于基座/微调模型） |
+| 真实使用 1m 上下文 / 300k 输出 | **未实测**；默认 server 16k 上下文，1m 在手机上不现实 |
+| “输入 100k”限制 | Pi 不支持该配置字段，未实现 |
+
+（另：llama.cpp 的 python/Ubuntu 预编译版本、模型 GGUF 与本仓库的 llama-server 启动参数在开发环境中做过等价验证，但那不是 Termux 环境，不能代替上表的未实测项。）

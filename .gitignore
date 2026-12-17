@@ -1,0 +1,87 @@
+# ============================================================
+# Never commit private data, model artifacts, logs or secrets.
+# ============================================================
+
+# --- private manuscript / backups / datasets -----------------
+01_备份/
+backups/
+manuscripts/
+novels/
+chapters/
+metadata/
+metadata.json
+*.metadata.json
+/data/
+02_数据/
+code_samples/
+progress.md
+progress*.md
+
+# All JSONL datasets are excluded, wherever they live
+*.jsonl
+
+# --- local checkouts / tool dirs ------------------------------
+llama.cpp/
+
+# --- models, adapters, checkpoints ---------------------------
+*.gguf
+*.ggml
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+models/
+model/
+outputs/
+checkpoints/
+checkpoint-*/
+lora/
+adapters/
+adapter_model*
+adapter_config*
+*.lora
+*.lora.gz
+
+# --- local MCP / Pi project config (may contain secrets) -------
+.pi/
+mcp.json
+
+# --- logs -----------------------------------------------------
+*.log
+logs/
+llama-server.log
+
+# --- secrets / credentials -----------------------------------
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+credentials*
+tokens*
+*.token
+auth.json
+*.secret
+
+# --- Python / Node / tooling ---------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- OS / editors --------------------------------------------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,209 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# ============================================================================
+# 尘 (Chen) — Termux deploy script
+#
+# What it does (run inside the Termux app, NOT in a Linux proot/Ubuntu shell):
+#   1. installs Node.js, llama-cpp (if available), git, curl
+#   2. installs Pi: @earendil-works/pi-coding-agent (pinned, default 1.10.0)
+#   3. checks whether llama-server/libllama supports the spark2_5 architecture;
+#      if not, builds the latest llama.cpp from source with cmake + clang
+#   4. backs up ~/.pi/agent/models.json (if present) and writes/updates the
+#      local provider "chen" pointing at http://127.0.0.1:8080/v1
+#
+# Environment overrides:
+#   CHEN_PORT=8080                         local llama-server port
+#   CHEN_PI_CONTEXT=1000000                contextWindow written to models.json
+#   CHEN_PI_MAX_TOKENS=300000              maxTokens written to models.json
+#   PI_VERSION=1.10.0                      version of Pi to install
+#   PI_CODING_AGENT_DIR=$HOME/.pi/agent    Pi agent directory
+#   LLAMA_SERVER=/path/to/llama-server     existing binary to try first
+#   LLAMA_SRC=$HOME/.local/src/llama.cpp   source directory for the fallback build
+#
+# NOTE: this script has NOT been run on a real Termux phone in this project.
+#       It was checked for shell syntax and the config shape was checked against
+#       Pi 1.10.0 documentation; treat it as a reviewed starting point and read
+#       any error messages carefully. See docs/termux.md for the test-status table.
+# ============================================================================
+set -euo pipefail
+
+if [ -z "${PREFIX:-}" ] || [[ "${PREFIX}" != *com.termux* ]]; then
+  echo "[ERROR] Run this inside the Termux app (Termux sets PREFIX to .../com.termux/files/usr)." >&2
+  exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CHEN_PORT="${CHEN_PORT:-8080}"
+PI_VERSION="${PI_VERSION:-1.10.0}"
+CHEN_PI_CONTEXT="${CHEN_PI_CONTEXT:-1000000}"
+CHEN_PI_MAX_TOKENS="${CHEN_PI_MAX_TOKENS:-300000}"
+AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+CONFIG_DIR="$HOME/.config/chen"
+LLAMA_SRC="${LLAMA_SRC:-$HOME/.local/src/llama.cpp}"
+
+# ---- helpers ---------------------------------------------------------------
+supports_spark() {
+  local bin="$1" d f
+  [ -n "$bin" ] && [ -x "$bin" ] || return 1
+  if grep -aq "spark2_5" "$bin" 2>/dev/null; then return 0; fi
+  d="$(dirname "$bin")"
+  for f in "$d"/libllama*.so* "${PREFIX}"/lib/libllama*.so*; do
+    [ -f "$f" ] || continue
+    if grep -aq "spark2_5" "$f" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+build_latest_llama() {
+  echo "==> Building latest llama.cpp from source (fallback)"
+  pkg install -y git cmake make clang
+  if [ ! -d "$LLAMA_SRC/.git" ]; then
+    mkdir -p "$(dirname "$LLAMA_SRC")"
+    git clone --depth 1 https://github.com/ggml-org/llama.cpp.git "$LLAMA_SRC"
+  else
+    git -C "$LLAMA_SRC" fetch --depth 1 origin master
+    git -C "$LLAMA_SRC" reset --hard FETCH_HEAD
+  fi
+  cmake -S "$LLAMA_SRC" -B "$LLAMA_SRC/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_NATIVE=ON \
+    -DLLAMA_CURL=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF
+  cmake --build "$LLAMA_SRC/build" --target llama-server -j"$(nproc 2>/dev/null || echo 4)"
+  LLAMA_BIN="$LLAMA_SRC/build/bin/llama-server"
+  if [ ! -x "$LLAMA_BIN" ]; then
+    echo "[ERROR] Build finished but $LLAMA_BIN is missing." >&2
+    exit 1
+  fi
+}
+
+# ---- 1. base packages ------------------------------------------------------
+echo "==> [1/4] Installing Node.js, curl, git (and llama-cpp if available)"
+pkg install -y nodejs curl git
+# `llama-cpp` may be unavailable or older in the current repo; failure is OK,
+# the support check below will fall back to building latest llama.cpp.
+pkg install -y llama-cpp || echo "[warn] pkg install llama-cpp failed; will check/build from source"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[ERROR] Node.js was not installed. Run 'pkg update && pkg install nodejs' and retry." >&2
+  exit 1
+fi
+if ! node -e 'const p=process.versions.node.split(".").map(Number); process.exit(p[0]<22 || (p[0]===22 && p[1]<19) ? 1 : 0)'; then
+  echo "[ERROR] Pi requires Node.js >= 22.19, found $(node -v)." >&2
+  echo "        Try: pkg update && pkg upgrade nodejs   (or pkg install nodejs-lts)" >&2
+  exit 1
+fi
+echo "    Node $(node -v), npm $(npm -v 2>/dev/null || echo '?')"
+
+# ---- 2. Pi coding agent ----------------------------------------------------
+echo "==> [2/4] Installing Pi @earendil-works/pi-coding-agent@${PI_VERSION}"
+npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}"
+if ! command -v pi >/dev/null 2>&1; then
+  echo "[ERROR] 'pi' was not found in PATH after npm install." >&2
+  exit 1
+fi
+echo "    pi: $(command -v pi)"
+pi --version || true
+
+# ---- 3. llama.cpp + Spark X2.6 support ------------------------------------
+echo "==> [3/4] Checking llama.cpp support for spark2_5"
+LLAMA_BIN="${LLAMA_SERVER:-}"
+if [ -z "$LLAMA_BIN" ]; then
+  LLAMA_BIN="$(command -v llama-server 2>/dev/null || true)"
+fi
+if [ -n "$LLAMA_BIN" ] && supports_spark "$LLAMA_BIN"; then
+  echo "    OK: $LLAMA_BIN contains spark2_5 support"
+else
+  echo "    Installed llama.cpp is missing or has no spark2_5 support."
+  build_latest_llama
+  if ! supports_spark "$LLAMA_BIN"; then
+    echo "[ERROR] Newly built llama-server still lacks spark2_5 support." >&2
+    echo "        Check llama.cpp upstream status for Spark-X2.6 architecture support." >&2
+    exit 1
+  fi
+  echo "    Built: $LLAMA_BIN"
+fi
+mkdir -p "$CONFIG_DIR"
+printf '%s\n' "$LLAMA_BIN" > "$CONFIG_DIR/llama-server-path"
+printf '%s\n' "$CHEN_PORT" > "$CONFIG_DIR/port"
+printf '%s\n' "$AGENT_DIR" > "$CONFIG_DIR/pi-agent-dir"
+
+# ---- 4. Pi models.json -----------------------------------------------------
+echo "==> [4/4] Writing Pi models.json (provider 'chen', model '尘')"
+mkdir -p "$AGENT_DIR"
+MODELS_FILE="$AGENT_DIR/models.json"
+if [ -f "$MODELS_FILE" ]; then
+  BACKUP="${MODELS_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
+  cp "$MODELS_FILE" "$BACKUP"
+  echo "    Existing models.json backed up to: $BACKUP"
+fi
+
+MODELS_FILE="$MODELS_FILE" CHEN_PORT="$CHEN_PORT" \
+CHEN_PI_CONTEXT="$CHEN_PI_CONTEXT" CHEN_PI_MAX_TOKENS="$CHEN_PI_MAX_TOKENS" \
+node <<'NODE'
+const fs = require('fs');
+const file = process.env.MODELS_FILE;
+const port = String(process.env.CHEN_PORT || '8080');
+const contextWindow = Number(process.env.CHEN_PI_CONTEXT || '1000000');
+const maxTokens = Number(process.env.CHEN_PI_MAX_TOKENS || '300000');
+
+let data = { $schema: 'https://pi.dev/schemas/models.schema.json', providers: {} };
+if (fs.existsSync(file)) {
+  try {
+    const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (old && typeof old === 'object') data = old;
+  } catch (e) {
+    console.error('Existing models.json is not valid JSON; writing a fresh file (backup kept): ' + e.message);
+  }
+}
+if (!data.providers || typeof data.providers !== 'object') data.providers = {};
+if (!data.$schema) data.$schema = 'https://pi.dev/schemas/models.schema.json';
+
+data.providers.chen = {
+  name: '尘 (local llama.cpp)',
+  baseUrl: `http://127.0.0.1:${port}/v1`,
+  api: 'openai-completions',
+  apiKey: 'local-no-key',
+  models: [
+    {
+      id: '尘',
+      name: '尘',
+      reasoning: true,
+      contextWindow,
+      maxTokens,
+      // /thinking offers: off, low, high, max.
+      // Spark's official chat template only accepts low/high, so max maps to high.
+      thinkingLevelMap: {
+        minimal: null,
+        medium: null,
+        xhigh: null,
+        low: 'low',
+        high: 'high',
+        max: 'high'
+      },
+      compat: {
+        thinkingFormat: 'chat-template',
+        chatTemplateKwargs: {
+          enable_thinking: { $var: 'thinking.enabled' },
+          reasoning_effort: { $var: 'thinking.effort', omitWhenOff: true }
+        },
+        maxTokensField: 'max_tokens',
+        supportsReasoningEffort: false
+      }
+    }
+  ]
+};
+
+fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+console.log('    Wrote ' + file);
+NODE
+
+echo
+echo "Done."
+echo "  Model GGUF: put it under /storage/emulated/0/AI模型/ (or set CHEN_MODEL later)."
+echo "  Start:      bash \"$REPO_ROOT/termux/start.sh\""
+echo "  Pi:         Pi 1.10.0 includes built-in MCP support — no extra extension is required."
+echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; see docs/mcp.md."
+echo "  Notes:      models.json uses contextWindow=${CHEN_PI_CONTEXT}, maxTokens=${CHEN_PI_MAX_TOKENS};"
+echo "              Pi has no separate max-input-token field (see docs/termux.md)."
+echo "              llama-server context size defaults to 16384 in start.sh (override CHEN_CTX)."

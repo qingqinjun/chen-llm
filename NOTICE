@@ -1,0 +1,29 @@
+Chen (尘) — local LLM fine-tuning and Termux deployment toolkit
+
+Copyright 2026 The Chen Project Contributors
+
+This repository contains code and documentation only. It does not include any
+manuscript text, training data, model weights, LoRA adapters, checkpoints or logs.
+
+Base model attribution
+----------------------
+This project is designed to fine-tune and serve:
+  Spark-X2.6-4B
+  by the SparkLLM / XHToken Team
+  License: Apache License 2.0
+  Hugging Face: https://huggingface.co/XHToken/Spark-X2.6-4B
+  ModelScope:   https://modelscope.cn/models/XHToken/Spark-X2.6-4B
+  GGUF:         https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF
+  Llama-Factory fork: https://github.com/XHToken/LlamaFactory
+
+This project is not affiliated with, endorsed by, or sponsored by the
+SparkLLM / XHToken Team.
+
+Third-party tools referenced (not bundled)
+------------------------------------------
+- llama.cpp (MIT) — https://github.com/ggml-org/llama.cpp
+- LLaMA-Factory (Apache-2.0) — https://github.com/hiyouga/LLaMA-Factory
+- Pi coding agent (MIT) — https://github.com/earendil-works/pi
+- Model Context Protocol — https://modelcontextprotocol.io
+
+All third-party names and licenses remain the property of their respective owners.

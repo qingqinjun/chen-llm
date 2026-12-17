@@ -1,0 +1,24 @@
+{
+  "workTitle": "示例作品",
+  "chapters": [
+    {
+      "chapterNo": 1,
+      "title": "第1章 示例",
+      "outline": [
+        "这里写本章章纲要点（示例占位，请替换为真实章纲）。",
+        "只依据对应章节原文整理，不编造未出现的情节。"
+      ],
+      "summary": "这里写本章摘要（示例占位）。前情摘要会作为下一章的输入。",
+      "outlineSource": "author_provided"
+    },
+    {
+      "chapterNo": 2,
+      "title": "第2章 示例",
+      "outline": [
+        "若原库没有章纲，可根据本章原文生成，并把 outlineSource 标为 generated_from_chapter_text。"
+      ],
+      "summary": "这里写第2章摘要（示例占位）。",
+      "outlineSource": "generated_from_chapter_text"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+### LoRA fine-tuning configuration for "尘" (Chen)
+### Base: XHToken/Spark-X2.6-4B (Apache-2.0)
+### Requires the XHToken/LlamaFactory fork (registers the `spark` template).
+###
+### Run from the repository root via:
+###   bash scripts/train_lora.sh
+### or:
+###   llamafactory-cli train configs/train_lora.yaml
+###
+### Put generated files in ./data/ first:
+###   data/train.jsonl  data/test.jsonl  data/code_samples.jsonl
+### (all JSONL files are gitignored and must not be committed)
+
+### model
+model_name_or_path: XHToken/Spark-X2.6-4B
+trust_remote_code: true
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: all
+
+### dataset
+dataset_dir: data
+dataset: novel_train,code_samples
+template: spark
+cutoff_len: 4096
+max_samples: 100000
+overwrite_cache: true
+preprocessing_num_workers: 4
+dataloader_num_workers: 2
+
+### output (ignored by git)
+output_dir: outputs/chen-lora
+logging_steps: 10
+save_steps: 200
+save_total_limit: 2
+plot_loss: true
+overwrite_output_dir: true
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-4
+num_train_epochs: 3
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true
+gradient_checkpointing: true
+max_grad_norm: 1.0
+report_to: none
