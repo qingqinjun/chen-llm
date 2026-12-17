@@ -239,3 +239,15 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 - **线程只跑大核**：start.sh 会按 `/sys/devices/system/cpu/cpu*/cpu_capacity` 选择大核数量（本机 6 个大核 + 2 个小核 → 默认 6 线程）；可用 `CHEN_THREADS=N` 覆盖。
 - `--flash-attn on`、`--ubatch-size 512`、KV 用 `q4_0` 已在默认参数中；1M 上下文按需保留（`CHEN_CTX=16384 chen` 可减小内存占用）。
 - 如果仍然慢：先确认没有在 `/thinking high/max`；检查 `chen --status` 是否复用了另一个环境的旧服务（旧服务可能没带 `--reasoning off`）。
+
+## 11. 身份提示（“我是尘”）
+
+基座模型权重里没有“尘”这个身份；不告诉它名字时，它可能把用户说的“chen”当成用户的名字。
+
+- Pi：`deploy.sh`/`start.sh` 会把仓库的 `termux/pi-config/APPEND_SYSTEM.md` 安装到 `~/.pi/agent/APPEND_SYSTEM.md`（追加到系统提示，不覆盖用户已有内容）。内容开头是“你是「尘」（Chen）…”。重启 `chen` 后，问“你是谁”它会回答“我是尘（Chen）”。
+- Cherry Studio：在助手/模型设置里的**系统提示词**（System Prompt）填写例如：
+  ```
+  你是尘（Chen），一个运行在用户本地的中文助手，擅长中文写作与简单代码。默认回答简洁直接。
+  ```
+  Cherry Studio 发送的请求若没有 system 消息，llama-server 会用官方模板默认的通用 system 提示，所以不会自动知道“尘”。
+- 真正把身份写进模型权重需要等 LoRA 微调完成；当前只是提示词层面的身份。

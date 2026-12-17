@@ -265,6 +265,20 @@ fs.writeFileSync(file, JSON.stringify(s, null, 2) + '\n');
 NODE2
 echo "    Pi settings: $SETTINGS_FILE (defaultProvider=chen, defaultModel=尘, defaultThinkingLevel=off)"
 
+# Identity prompt: append to Pi's system prompt (does not overwrite user text).
+IDENTITY_SRC="$REPO_ROOT/termux/pi-config/APPEND_SYSTEM.md"
+IDENTITY_DST="$AGENT_DIR/APPEND_SYSTEM.md"
+if [ -f "$IDENTITY_SRC" ]; then
+  mkdir -p "$AGENT_DIR"
+  if [ ! -f "$IDENTITY_DST" ]; then
+    cp "$IDENTITY_SRC" "$IDENTITY_DST"
+  elif ! grep -q "你是「尘」" "$IDENTITY_DST" 2>/dev/null; then
+    printf '\n\n' >> "$IDENTITY_DST"
+    cat "$IDENTITY_SRC" >> "$IDENTITY_DST"
+  fi
+  echo "    Identity prompt: $IDENTITY_DST (你是尘 / Chen)"
+fi
+
 echo
 echo "Done."
 echo "  Model GGUF: put it under /storage/emulated/0/AI模型/ (or set CHEN_MODEL later)."

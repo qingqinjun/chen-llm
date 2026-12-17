@@ -95,6 +95,18 @@ if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/
   cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
   echo "[chen] 已安装 Pi 扩展：$AGENT_DIR/extensions/chen-tools.ts（/exit、/create-key）"
 fi
+# Auto-install the identity prompt (尘 / Chen) so the base model knows its name.
+IDENTITY_SRC="$REPO_ROOT/termux/pi-config/APPEND_SYSTEM.md"
+IDENTITY_DST="$AGENT_DIR/APPEND_SYSTEM.md"
+if [ -f "$IDENTITY_SRC" ]; then
+  mkdir -p "$AGENT_DIR"
+  if [ ! -f "$IDENTITY_DST" ]; then
+    cp "$IDENTITY_SRC" "$IDENTITY_DST"
+  elif ! grep -q "你是「尘」" "$IDENTITY_DST" 2>/dev/null; then
+    printf '\n\n' >> "$IDENTITY_DST"
+    cat "$IDENTITY_SRC" >> "$IDENTITY_DST"
+  fi
+fi
 # Auto-set the default thinking level to off (fast on CPU) if settings.json does not exist.
 if [ ! -f "$AGENT_DIR/settings.json" ] && command -v node >/dev/null 2>&1; then
   node -e 'const fs=require("fs");const d=process.argv[1];fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+"/settings.json",JSON.stringify({defaultProvider:"chen",defaultModel:"尘",defaultThinkingLevel:"off"},null,2)+"\n")' "$AGENT_DIR"
