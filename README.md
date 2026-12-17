@@ -168,6 +168,8 @@ chen --exit                   # 请求退出正在运行的 Pi
 - `/exit` — 退出 Pi；若 llama-server 是由 `chen` 启动的，会一并关闭（`CHEN_KEEP_SERVER=1` 可保留）。
 - `/create-key <名字>` — 创建/更新 API key 并显示；可用在 Cherry Studio 的 OpenAI 兼容连接。
 
+**Cherry Studio 接入填法：** Base URL / API 地址填 `http://127.0.0.1:8080/v1`，API Key 填 `chen --create-key cherry`（或 Pi 里 `/create-key cherry`）生成的那串，模型 ID 填 `尘`。
+
 ### 本地推理加速说明
 
 - `chen` 默认 `--thinking off`（本地 CPU 推理快很多）；需要思考时在 Pi 里 `/thinking` 切到 `low`/`high`/`max`，或 `chen --thinking high`。

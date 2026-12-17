@@ -207,3 +207,24 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
   - 鉴权开关：`CHEN_REQUIRE_AUTH=1` 时 start.sh 会传 `--api-key-file`（需要 api-keys.txt 至少一把 key）；为 0/未设时不传，任何本地客户端可访问。
   - MCP 桥接（llama-server 内部启动的 mcp-remote）会带上 `Authorization` 与 `X-Chen-Api-Key` 头，不影响鉴权后的既有流程。
 - 本地推理提速：`chen`/`start.sh` 默认 `--thinking off`；启动后发一次 1-token 预热请求，避免进入 Pi 后第一句话再等完整初始化。
+
+## 9. 接入 Cherry Studio（OpenAI 兼容）
+
+先确保 `chen` 正在运行，并在 Pi 里执行 `/create-key cherry` 或终端执行 `chen --create-key cherry` 生成 key（记下显示的那串 key）。然后在 Cherry Studio 里添加/自定义 **OpenAI 兼容** 的模型服务：
+
+| 字段 | 填写 |
+| --- | --- |
+| 提供商类型 | OpenAI 兼容 / 自定义 OpenAI |
+| **Base URL（API 地址）** | `http://127.0.0.1:8080/v1` |
+| **API Key** | `chen --create-key <名字>` 或 `/create-key <名字>` 生成的那串（`chen --list-keys` 看名字） |
+| 模型 ID | `尘` |
+| 上下文长度（若需要手填） | `1048576` |
+| 最大输出（若需要手填） | `300000` |
+| 函数调用 / MCP 工具 | 若 Cherry Studio 要调用 MCP，模型能力里勾选函数调用；MCP 由 Cherry Studio 自己连接 |
+
+注意：
+
+- 如果提示 401，说明 llama-server 还没加载 key 文件：生成 key 后需要 `/exit` 退出并重新 `chen`（或者一开始就用 `chen` 启动服务）。
+- 如果 Cherry Studio 运行在同一台手机上，`127.0.0.1:8080` 可以直接访问；不需要把服务暴露到局域网/公网。
+- 默认请求本地不要求 key；只有在 `api-keys.txt` 至少有一把 key 时 `start.sh` 才会给 llama-server 加 `--api-key-file`，此时必须带 key 才能访问 `/v1/*`。
+- 如果只想临时用浏览器里的 Llama Chat，直接打开 `http://127.0.0.1:8080`（如果启用了鉴权，网页的 API 调用可能需要带 key 或在服务启动时不要求 key）。

@@ -64,11 +64,16 @@ export default function (pi: any) {
       try {
         fs.chmodSync(file, 0o600);
       } catch {}
+      const port = process.env.CHEN_PORT || "8080";
       ctx.ui.notify(
         [
           `已创建/更新名为「${name}」的 API key：`,
           key,
-          `Cherry Studio 等客户端：Base URL 填 http://127.0.0.1:8080/v1 ，API Key 填上面的字符串（模型 id：尘）。`,
+          "",
+          "客户端配置（Cherry Studio 等）：",
+          `  Base URL（API 地址）：http://127.0.0.1:${port}/v1`,
+          `  API Key：${key}`,
+          "  模型 ID：尘",
           "如果本地 llama-server 还没有加载 key 文件，请 /exit 退出后重新运行 chen。",
           `保存位置：${file}`,
         ].join("\n"),

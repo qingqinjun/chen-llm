@@ -93,7 +93,10 @@ case "$ACTION" in
     write_key_file "$NAME" "$KEY"
     echo "已创建/更新 API key「$NAME」："
     echo "  $KEY"
-    echo "客户端（如 Cherry Studio）：Base URL http://127.0.0.1:${CHEN_PORT:-8080}/v1 ，API Key 填上面的字符串，模型 id 填「尘」。"
+    echo "客户端配置（Cherry Studio 等）："
+    echo "  Base URL（API 地址）：http://127.0.0.1:${CHEN_PORT:-8080}/v1"
+    echo "  API Key：$KEY"
+    echo "  模型 ID：尘"
     echo "已在 llama-server 运行且用 --api-key-file 启动时立即生效；否则请重启本地服务（/exit 后再次 chen）。"
     exit 0 ;;
   list-keys)
