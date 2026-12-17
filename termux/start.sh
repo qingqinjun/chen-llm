@@ -14,7 +14,7 @@
 # Environment:
 #   CHEN_MODEL=/path/to/model.gguf       exact GGUF file (overrides discovery)
 #   CHEN_MODEL_DIR=/storage/emulated/0/AI模型   directory scanned for *.gguf
-#   CHEN_CTX=16384                      llama-server --ctx-size
+#   CHEN_CTX=1048576                    llama-server --ctx-size (1M, matches models.json)
 #   CHEN_PORT=8080                      local port (default saved by deploy.sh)
 #   CHEN_THREADS=<nproc>                CPU threads
 #   CHEN_LLAMA_SERVER=/path/to/llama-server   override binary
@@ -46,7 +46,7 @@ if [ -z "${PI_CODING_AGENT_DIR:-}" ] && [ -f "$CONFIG_DIR/pi-agent-dir" ]; then
   export PI_CODING_AGENT_DIR="$(cat "$CONFIG_DIR/pi-agent-dir" 2>/dev/null || true)"
 fi
 CHEN_PORT="${CHEN_PORT:-8080}"
-CHEN_CTX="${CHEN_CTX:-16384}"
+CHEN_CTX="${CHEN_CTX:-1048576}"
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
 
 # ---- locate the model GGUF -------------------------------------------------
@@ -129,6 +129,7 @@ else
     --ctx-size "$CHEN_CTX" \
     --parallel 1 \
     --threads "${CHEN_THREADS:-$(nproc 2>/dev/null || echo 4)}" \
+    --cache-type-k "${CHEN_KV_TYPE:-q4_0}" --cache-type-v "${CHEN_KV_TYPE:-q4_0}" \
     --jinja \
     --flash-attn on \
     "${API_KEY_ARGS[@]}" \

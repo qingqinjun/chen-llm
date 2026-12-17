@@ -195,7 +195,7 @@ chen --exit                   # 请求退出正在运行的 Pi
 特别注意：
 
 - **`max` 映射为 `high`**：官方 Spark `chat_template.jinja` 只接受 `reasoning_effort` 的 `low` / `high`，传入其他值会报错。因此界面上有四档（`off/low/high/max`），但 `max` 实际发送 `high`。想要真正不同档位只能改模型模板/底座，不属于本仓库。
-- **1m 是模型配置值，不等于手机能跑 1m**：`start.sh` 的 llama-server 默认 `--ctx-size 16384`（手机内存限制，`CHEN_CTX` 可改）。Pi 若以为窗口是 1m、而 server 只有 16k，长对话可能在 server 端被截断或报错。想让 Pi 与运行时一致，可在部署时设 `CHEN_PI_CONTEXT=16384` 重新生成 `models.json`，或把 `CHEN_CTX` 调大并确保内存足够。
+- **1m 是模型配置值**：`start.sh` 的 llama-server 默认 `--ctx-size 1048576`（1M），与 `models.json` 的 `contextWindow` 一致；KV 缓存用 `q4_0`（`CHEN_KV_TYPE` 可改）以便在 14GB 内存设备上装下。内存不足时用 `CHEN_CTX=16384` 等调小。
 - 300k 是 `maxTokens` 配置值，实际生成长度还受 llama-server 上下文与设备速度限制。
 
 ## MCP

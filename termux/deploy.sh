@@ -261,7 +261,7 @@ echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; s
 echo "  Notes:      models.json uses contextWindow=${CHEN_PI_CONTEXT}, maxTokens=${CHEN_PI_MAX_TOKENS};"
 echo "  Commands:   /exit 退出并关闭 chen；/create-key <名字> 生成 API key（供 Cherry Studio 等使用）"
 echo "              Pi has no separate max-input-token field (see docs/termux.md)."
-echo "              llama-server context size defaults to 16384 in start.sh (override CHEN_CTX)."
+echo "              llama-server context size defaults to 1048576 (1M) in start.sh (override CHEN_CTX)."
 if [ "$FROM_INSTALL" = "1" ] && [ "${CHEN_NO_START:-0}" != "1" ]; then
   echo
   echo "==> 启动 尘 ..."

@@ -90,7 +90,8 @@ CHEN_CTX=32768 chen
    --model <gguf> --alias 尘 --host 127.0.0.1 --port 8080
    --ctx-size 16384 --parallel 1 --threads <nproc> --jinja --no-warmup
    ```
-   `--ctx-size` 默认 **16384**，用 `CHEN_CTX=...` 可改（例如 `CHEN_CTX=32768 bash termux/start.sh`）。
+   `--ctx-size` 默认 **1048576**（1M，与 `models.json` 的 `contextWindow: 1000000` 对齐）；可用 `CHEN_CTX=...` 改小（如内存吃紧时 `CHEN_CTX=16384`）。
+  KV 缓存默认 `q4_0`（`CHEN_KV_TYPE` 可改回 `q8_0`）；在 14GB 内存设备上 q8_0 只能到约 512k，q4_0 才能加载 1M。上下文越大内存占用越高、长对话越慢；设备内存不足时请调小 `CHEN_CTX`。
 2. 轮询 `/health`，就绪后前台启动：
    ```bash
    pi --provider chen --model "尘"

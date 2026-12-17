@@ -4,7 +4,7 @@
 #
 #   chen                 start llama-server if needed, show info, enter Pi
 #   chen --thinking off|low|high|max   (or CHEN_THINKING=...) startup thinking
-#   chen --ctx N         override llama-server context size (CHEN_CTX)
+#   chen --ctx N         override llama-server context size (CHEN_CTX, default 1048576 = 1M)
 #   chen --port N        override local port (CHEN_PORT)
 #   chen --model PATH    override GGUF path (CHEN_MODEL)
 #   chen --keep-server   keep llama-server running after Pi exits
