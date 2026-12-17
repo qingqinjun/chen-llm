@@ -24,7 +24,7 @@ bash termux/deploy.sh
 
 `deploy.sh` 会：
 
-1. `pkg install -y nodejs curl git`，并尝试 `pkg install -y llama-cpp`；
+1. `pkg install -y nodejs curl git fd ripgrep`（fd/ripgrep 供 Pi 的搜索工具使用，避免启动警告），并尝试 `pkg install -y llama-cpp`；
 2. 检查 Node.js 版本（Pi 要求 **>= 22.19**）；
 3. `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0`（版本可用 `PI_VERSION` 覆盖）；
 4. 检查 `llama-server`/`libllama` 是否包含 `spark2_5` 架构支持；若没有（或未安装），则安装 `git cmake make clang` 并从源码构建最新 llama.cpp（默认目录 `~/.local/src/llama.cpp`，可用 `LLAMA_SRC` 覆盖），产物路径写入 `~/.config/chen/llama-server-path`；

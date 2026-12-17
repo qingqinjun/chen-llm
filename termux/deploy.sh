@@ -95,8 +95,8 @@ build_latest_llama() {
 }
 
 # ---- 1. base packages ------------------------------------------------------
-echo "==> [1/4] Installing Node.js, curl, git (and llama-cpp if available)"
-pkg install -y nodejs curl git
+echo "==> [1/4] Installing Node.js, curl, git, fd, ripgrep (and llama-cpp if available)"
+pkg install -y nodejs curl git fd ripgrep
 # `llama-cpp` may be unavailable or older in the current repo; failure is OK,
 # the support check below will fall back to building latest llama.cpp.
 pkg install -y llama-cpp || echo "[warn] pkg install llama-cpp failed; will check/build from source"
