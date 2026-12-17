@@ -29,6 +29,10 @@ set -euo pipefail
 
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 CONFIG_DIR="$HOME_DIR/.config/chen"
+# Repository root: derived from this script's location unless the caller overrides it.
+if [ -z "${REPO_ROOT:-}" ]; then
+  REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 
 # `chen` passes "--" before Pi arguments; drop it so start.sh's own model-path
 # argument detection is not triggered by Pi-specific flags.
