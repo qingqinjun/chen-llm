@@ -19,6 +19,8 @@
 #   CHEN_THREADS=<nproc>                CPU threads
 #   CHEN_LLAMA_SERVER=/path/to/llama-server   override binary
 #   CHEN_KEEP_SERVER=1                  do not stop llama-server when Pi exits
+#   CHEN_THINKING=off|low|high|max      startup thinking level for Pi (default: off)
+#   CHEN_REQUIRE_AUTH=1                 require an API key (created via /create-key)
 #
 # NOTE: this script has NOT been run inside a real Termux phone in this
 #       project. See docs/termux.md for what was and was not verified.
@@ -27,6 +29,10 @@ set -euo pipefail
 
 HOME_DIR="${HOME:-/data/data/com.termux/files/home}"
 CONFIG_DIR="$HOME_DIR/.config/chen"
+
+# `chen` passes "--" before Pi arguments; drop it so start.sh's own model-path
+# argument detection is not triggered by Pi-specific flags.
+if [ "${1:-}" = "--" ]; then shift; fi
 
 # Port: explicit env > value saved by deploy.sh > 8080
 if [ -z "${CHEN_PORT:-}" ] && [ -f "$CONFIG_DIR/port" ]; then
@@ -59,6 +65,28 @@ if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   exit 1
 fi
 echo "Model: $MODEL"
+AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME_DIR/.pi/agent}"
+# Auto-install the chen-tools Pi extension (/exit, /create-key) if missing.
+if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/extensions/chen-tools.ts" ]; then
+  mkdir -p "$AGENT_DIR/extensions"
+  cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
+  echo "[chen] 已安装 Pi 扩展：$AGENT_DIR/extensions/chen-tools.ts（/exit、/create-key）"
+fi
+# Auto-set the default thinking level to off (fast on CPU) if settings.json does not exist.
+if [ ! -f "$AGENT_DIR/settings.json" ] && command -v node >/dev/null 2>&1; then
+  node -e 'const fs=require("fs");const d=process.argv[1];fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+"/settings.json",JSON.stringify({defaultProvider:"chen",defaultModel:"尘",defaultThinkingLevel:"off"},null,2)+"\n")' "$AGENT_DIR"
+fi
+
+# API key (optional): if keys exist and CHEN_REQUIRE_AUTH=1, llama-server requires
+# Authorization: Bearer <key>.  Keys are created inside Pi via /create-key <name>
+# or with `chen --create-key <name>`; stored in ~/.config/chen/api-keys.txt.
+API_KEY_ARGS=()
+if [ "${CHEN_REQUIRE_AUTH:-0}" = "1" ] && [ -s "$CONFIG_DIR/api-keys.txt" ]; then
+  awk 'NF >= 2 && $1 !~ /^#/ {print $2}' "$CONFIG_DIR/api-keys.txt" > "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true
+  if [ -s "$CONFIG_DIR/api-keys.bare.txt" ]; then
+    API_KEY_ARGS+=(--api-key-file "$CONFIG_DIR/api-keys.bare.txt")
+  fi
+fi
 
 # ---- locate llama-server ---------------------------------------------------
 LLAMA_BIN="${CHEN_LLAMA_SERVER:-${LLAMA_SERVER:-}}"
@@ -81,6 +109,11 @@ fi
 SERVER_PID=""
 if curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" 2>/dev/null | grep -q '"ok"'; then
   echo "[info] A server is already healthy on 127.0.0.1:${CHEN_PORT}; reusing it."
+  if [ "${CHEN_WARMUP:-1}" = "1" ]; then
+    curl -s --max-time 60 "http://127.0.0.1:${CHEN_PORT}/v1/chat/completions" \
+      -H 'Content-Type: application/json' \
+      -d '{"model":"尘","messages":[{"role":"user","content":"hi"}],"max_tokens":1,"temperature":0,"stream":false}' -o /dev/null 2>/dev/null || true
+  fi
 else
   LOG="${CHEN_LOG:-$HOME_DIR/.local/state/chen/llama-server.log}"
   mkdir -p "$(dirname "$LOG")"
@@ -93,6 +126,8 @@ else
     --parallel 1 \
     --threads "${CHEN_THREADS:-$(nproc 2>/dev/null || echo 4)}" \
     --jinja \
+    --flash-attn on \
+    "${API_KEY_ARGS[@]}" \
     --no-warmup \
     > "$LOG" 2>&1 &
   SERVER_PID=$!
@@ -144,11 +179,33 @@ if [ -t 1 ]; then
   echo "  服务: http://127.0.0.1:${CHEN_PORT}  (OpenAI: /v1, 模型: 尘)"
   echo "  上下文: ${CHEN_CTX} tokens"
   echo "  思考档位: off / low / high / max   (在 Pi 里输入 /thinking 切换)"
-  echo "  常用: /model  选择模型   /mcp  MCP   /help  帮助   Ctrl+C 退出"
+  echo "  常用: /model 选择模型  /thinking 切换思考  /mcp MCP  /help 帮助"
+  echo "        /create-key <名字> 生成 API key (Cherry Studio 等)   /exit 退出并关闭 chen"
   echo "=============================================================="
   echo
 fi
 
-echo "Starting Pi with provider 'chen', model '尘' ..."
+# Pre-warm the model so the user's first real prompt does not pay the full
+# initial prompt-processing cost.  A tiny 1-token request is enough.
+if [ -z "${SERVER_PID:-}" ] || kill -0 "${SERVER_PID:-0}" 2>/dev/null; then
+  if [ "${CHEN_WARMUP:-1}" = "1" ]; then
+    echo "预热模型（首次初始化，约 10-30 秒）..."
+    if [ -n "${API_KEY_ARGS[0]:-}" ]; then
+      WARM_KEY="$(head -n 1 "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true)"
+      curl -s --max-time 90 -H "Authorization: Bearer $WARM_KEY" "http://127.0.0.1:${CHEN_PORT}/v1/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"尘","messages":[{"role":"user","content":"hi"}],"max_tokens":1,"temperature":0,"stream":false}' -o /dev/null || true
+    else
+      curl -s --max-time 90 "http://127.0.0.1:${CHEN_PORT}/v1/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"尘","messages":[{"role":"user","content":"hi"}],"max_tokens":1,"temperature":0,"stream":false}' -o /dev/null || true
+    fi
+  fi
+fi
+
+# Default thinking level: off (fast on CPU).  Override: CHEN_THINKING=low|high|max.
+THINKING="${CHEN_THINKING:-off}"
+echo "Starting Pi with provider 'chen', model '尘', thinking '${THINKING}' ..."
 # Not 'exec': the EXIT trap should stop the background llama-server we started.
-pi --provider chen --model "尘"
+pi --provider chen --model "尘" --thinking "$THINKING" "$@"
+

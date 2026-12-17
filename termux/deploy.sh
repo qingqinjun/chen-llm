@@ -18,6 +18,13 @@
 #   PI_CODING_AGENT_DIR=$HOME/.pi/agent    Pi agent directory
 #   LLAMA_SERVER=/path/to/llama-server     existing binary to try first
 #   LLAMA_SRC=$HOME/.local/src/llama.cpp   source directory for the fallback build
+#   CHEN_NO_PULL=1                         skip git pull (offline/one-line pipe)
+#   CHEN_REPO_URL=https://github.com/qingqinjun/chen-llm.git   install repo location
+#   CHEN_TERMUX_PREFIX=/data/data/com.termux/files/usr   where chen is installed
+#
+# One-liner (inside Termux):
+#   curl -fsSL https://raw.githubusercontent.com/qingqinjun/chen-llm/main/termux/install.sh | bash
+#
 #
 # NOTE: this script has NOT been run on a real Termux phone in this project.
 #       It was checked for shell syntax and the config shape was checked against
@@ -28,16 +35,26 @@ set -euo pipefail
 
 if [ -z "${PREFIX:-}" ] || [[ "${PREFIX}" != *com.termux* ]]; then
   echo "[ERROR] Run this inside the Termux app (Termux sets PREFIX to .../com.termux/files/usr)." >&2
+  printf 'Use the one-liner from Termux instead: curl -fsSL %s/termux/install.sh | bash\n' \
+    "https://raw.githubusercontent.com/qingqinjun/chen-llm/main" >&2
   exit 1
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# When re-running on an existing clone, pull the latest. Skip if offline/disabled.
+if [ "${CHEN_NO_PULL:-0}" != "1" ] && [ -d "$REPO_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+  ( cd "$REPO_ROOT" && git pull --quiet --ff-only ) || echo "[warn] git pull failed; continuing with local version"
+fi
 CHEN_PORT="${CHEN_PORT:-8080}"
 PI_VERSION="${PI_VERSION:-1.10.0}"
 CHEN_PI_CONTEXT="${CHEN_PI_CONTEXT:-1000000}"
 CHEN_PI_MAX_TOKENS="${CHEN_PI_MAX_TOKENS:-300000}"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="$HOME/.config/chen"
+mkdir -p "$CONFIG_DIR"
+# Optional post-deploy launch when called from termux/install.sh (--from-install).
+FROM_INSTALL=0
+for a in "$@"; do [ "$a" = "--from-install" ] && FROM_INSTALL=1; done
 LLAMA_SRC="${LLAMA_SRC:-$HOME/.local/src/llama.cpp}"
 
 # ---- helpers ---------------------------------------------------------------
@@ -198,16 +215,42 @@ fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
 console.log('    Wrote ' + file);
 NODE
 
-# ---- install the `chen` shortcut command ----------------------------------
+# ---- install the `chen` shortcut command + Pi extension + settings --------
 mkdir -p "$PREFIX/bin"
 CHEN_LAUNCHER="$PREFIX/bin/chen"
-cat > "$CHEN_LAUNCHER" <<EOF
-#!$PREFIX/bin/bash
-# Shortcut installed by chen-llm termux/deploy.sh
-exec bash "$REPO_ROOT/termux/start.sh" "\$@"
-EOF
+# The launcher must only use Termux binaries; the shebang has to point at the
+# Termux bash (deploy.sh's own shebang is for a different layout on some ROMs).
+sed "1s|^#!.*|#!$PREFIX/bin/bash|" "$REPO_ROOT/termux/chen.sh" > "$CHEN_LAUNCHER"
 chmod +x "$CHEN_LAUNCHER"
+printf '%s\n' "$REPO_ROOT" > "$CONFIG_DIR/repo-root"
 echo "    Shortcut installed: $CHEN_LAUNCHER (type 'chen' to start)"
+
+# Pi extension: /exit and /create-key
+mkdir -p "$AGENT_DIR/extensions"
+if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ]; then
+  cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
+  echo "    Pi extension installed: $AGENT_DIR/extensions/chen-tools.ts (/exit, /create-key)"
+fi
+
+# Pi settings: default provider/model and fast startup (thinking off).
+# Merge into an existing settings.json instead of overwriting other keys.
+SETTINGS_FILE="$AGENT_DIR/settings.json"
+if [ -f "$SETTINGS_FILE" ]; then
+  cp "$SETTINGS_FILE" "${SETTINGS_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
+fi
+SETTINGS_FILE="$SETTINGS_FILE" node <<'NODE2'
+const fs = require('fs');
+const file = process.env.SETTINGS_FILE;
+let s = {};
+if (fs.existsSync(file)) {
+  try { s = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { s = {}; }
+}
+s.defaultProvider = s.defaultProvider || 'chen';
+s.defaultModel = s.defaultModel || '尘';
+if (!s.defaultThinkingLevel) s.defaultThinkingLevel = 'off';
+fs.writeFileSync(file, JSON.stringify(s, null, 2) + '\n');
+NODE2
+echo "    Pi settings: $SETTINGS_FILE (defaultProvider=chen, defaultModel=尘, defaultThinkingLevel=off)"
 
 echo
 echo "Done."
@@ -216,5 +259,12 @@ echo "  Start:      type 'chen'  (or bash \"$REPO_ROOT/termux/start.sh\")"
 echo "  Pi:         Pi 1.10.0 includes built-in MCP support — no extra extension is required."
 echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; see docs/mcp.md."
 echo "  Notes:      models.json uses contextWindow=${CHEN_PI_CONTEXT}, maxTokens=${CHEN_PI_MAX_TOKENS};"
+echo "  Commands:   /exit 退出并关闭 chen；/create-key <名字> 生成 API key（供 Cherry Studio 等使用）"
 echo "              Pi has no separate max-input-token field (see docs/termux.md)."
 echo "              llama-server context size defaults to 16384 in start.sh (override CHEN_CTX)."
+if [ "$FROM_INSTALL" = "1" ] && [ "${CHEN_NO_START:-0}" != "1" ]; then
+  echo
+  echo "==> 启动 尘 ..."
+  # Use the installed shortcut so it is exercised too.
+  exec "$PREFIX/bin/chen"
+fi

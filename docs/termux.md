@@ -177,8 +177,32 @@ Pi 1.10.0 内置 MCP 支持（`@earendil-works/pi-mcp` 已作为其依赖安装�
 | Termux 中源码编译 llama.cpp 回退路径 | **未实测** |
 | Termux 中 `start.sh` 启动 llama-server 并进入 `pi` 的完整链路 | **未实测** |
 | `chen` 快捷命令安装（`$PREFIX/bin/chen`）与启动信息面板 | **未实测**（脚本语法与信息面板文本已检查） |
+| `chen --create-key` / Pi 内 `/create-key` 与 `/exit`、pi 扩展 `chen-tools.ts` | Pi 扩展已在 Ubuntu 非 Termux 用临时 Pi 1.10.0 实测 `/create-key cherry` 与 `/exit` 命令可用；Termux 内未实测 |
+| 预热请求（1-token warmup）与鉴权（`--api-key-file`） | 在 Ubuntu llama.cpp b13407 实测：无 key 401、带 key 200；预热后首次对话约 5 秒。Termux 未实测 |
 | pi 与本地 llama-server 的实际工具调用/MCP 联调 | **未实测**（模型工具调用能力取决于基座/微调模型） |
 | 真实使用 1m 上下文 / 300k 输出 | **未实测**；默认 server 16k 上下文，1m 在手机上不现实 |
 | “输入 100k”限制 | Pi 不支持该配置字段，未实现 |
 
 （另：llama.cpp 的 python/Ubuntu 预编译版本、模型 GGUF 与本仓库的 llama-server 启动参数在开发环境中做过等价验证，但那不是 Termux 环境，不能代替上表的未实测项。）
+
+## 8. 快捷命令、退出与 API key
+
+部署后会安装 `$PREFIX/bin/chen`（Termux 原生）：
+
+```bash
+chen                         # 启动/复用服务 → 信息面板 → Pi
+chen --thinking off|low|high|max   # 启动思考档位（默认 off，更快）
+chen --ctx N / --port N / --model PATH / --keep-server
+chen --create-key <名字>     # 创建/更新 API key
+chen --list-keys / --status / --exit
+```
+
+Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）：
+
+- `/exit`：调用 `ctx.shutdown()` 退出 Pi；`chen`/`start.sh` 的 EXIT trap 会停掉它启动的 llama-server（`CHEN_KEEP_SERVER=1` 保留）。
+- `/create-key <名字>`：创建随机 48 位十六进制 key，保存到 `~/.config/chen/api-keys.txt`（600 权限；同名覆盖=轮换）。同时生成 `api-keys.bare.txt` 给 `llama-server --api-key-file` 用（每行一把 key）。
+  - 外部客户端（Cherry Studio 等）：Base URL `http://127.0.0.1:8080/v1`，API Key 填生成的值，模型 id `尘`。
+  - **注意**：`/create-key` 生成的 key 只有在重启本地服务（重新 `chen`）后才会被 llama-server 加载；重启前服务未要求鉴权。
+  - 鉴权开关：`CHEN_REQUIRE_AUTH=1` 时 start.sh 会传 `--api-key-file`（需要 api-keys.txt 至少一把 key）；为 0/未设时不传，任何本地客户端可访问。
+  - MCP 桥接（llama-server 内部启动的 mcp-remote）会带上 `Authorization` 与 `X-Chen-Api-Key` 头，不影响鉴权后的既有流程。
+- 本地推理提速：`chen`/`start.sh` 默认 `--thinking off`；启动后发一次 1-token 预热请求，避免进入 Pi 后第一句话再等完整初始化。

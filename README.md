@@ -121,23 +121,57 @@ bash scripts/quantize_gguf.sh     # -> outputs/chen-Q4_K_M.gguf
 
 要求在 Termux 中执行（不是 Ubuntu proot）。需要 `termux-setup-storage` 授权共享存储访问（如果模型放在 `/storage/emulated/0/`）。
 
+### 一键安装（推荐，跳过手动 bash 步骤）
+
+在 Termux 里直接粘贴这一行：
+
 ```bash
-# 1. 克隆
+curl -fsSL https://raw.githubusercontent.com/qingqinjun/chen-llm/main/termux/install.sh | bash
+```
+
+它会安装 git/curl、克隆（或更新）仓库到 `~/chen-llm`，执行 `termux/deploy.sh`（Node.js / llama-cpp / Pi / models.json / `chen` 快捷命令 / Pi 扩展），然后直接启动 `chen` 进入对话。
+如果 8080 端口上已经有尘的服务，会复用它。
+
+### 手动步骤（等价）
+
+```bash
 pkg install -y git
 git clone https://github.com/qingqinjun/chen-llm.git
 cd chen-llm
 
-# 2. 一键部署（安装 Node.js / llama-cpp / Pi；检查或源码构建 llama.cpp；写 Pi models.json）
+# 一键部署（安装 Node.js / llama-cpp / Pi；检查或源码构建 llama.cpp；写 Pi models.json）
 bash termux/deploy.sh
 
-# 3. 把 GGUF 放到 /storage/emulated/0/AI模型/（或其任意子目录）
-#    脚本不包含模型文件，路径可改：
-#    CHEN_MODEL="/path/to/model.gguf" bash termux/start.sh
+# 把 GGUF 放到 /storage/emulated/0/AI模型/（或其任意子目录）；脚本不包含模型文件，路径可改：
+# CHEN_MODEL="/path/to/model.gguf" bash termux/start.sh
 
-# 4. 启动 llama-server 并进入 Pi
+# 启动 llama-server 并进入 Pi
 chen
-# 等价于 bash termux/start.sh；deploy.sh 会把 chen 安装到 $PREFIX/bin/（已在 PATH 中）
 ```
+
+### `chen` 快捷命令
+
+`deploy.sh` 会把 `chen` 安装到 `$PREFIX/bin/chen`，之后任意目录都能用：
+
+```bash
+chen                          # 启动服务（若未运行）→ 显示信息 → 进入 Pi
+chen --thinking low           # 启动时思考档位：off/low/high/max（默认 off，更快）
+chen --ctx 32768              # 本次 llama-server 上下文（默认 16384）
+chen --create-key cherry      # 创建/更新 API key（给 Cherry Studio 等外部客户端）
+chen --list-keys              # 只列 key 名字
+chen --status                 # 看本地服务是否在跑
+chen --exit                   # 请求退出正在运行的 Pi
+```
+
+在 Pi 里（由 `chen-tools` 扩展提供）：
+
+- `/exit` — 退出 Pi；若 llama-server 是由 `chen` 启动的，会一并关闭（`CHEN_KEEP_SERVER=1` 可保留）。
+- `/create-key <名字>` — 创建/更新 API key 并显示；可用在 Cherry Studio 的 OpenAI 兼容连接。
+
+### 本地推理加速说明
+
+- `chen` 默认 `--thinking off`（本地 CPU 推理快很多）；需要思考时在 Pi 里 `/thinking` 切到 `low`/`high`/`max`，或 `chen --thinking high`。
+- 启动后会自动发一个 1-token 的预热请求，提前完成模型首次 prompt 处理，所以进入 Pi 后第一句话通常不用再等首次初始化（约 30 秒）。
 
 说明：
 
