@@ -20,7 +20,7 @@
 #   CHEN_LLAMA_SERVER=/path/to/llama-server   override binary
 #   CHEN_KEEP_SERVER=1                  do not stop llama-server when Pi exits
 #   CHEN_THINKING=off|low|high|max      startup thinking level for Pi (default: off)
-#   CHEN_REQUIRE_AUTH=1                 require an API key (created via /create-key)
+#   CHEN_REQUIRE_AUTH=1                 require an API key (default 1; set 0 to disable)
 #
 # NOTE: this script has NOT been run inside a real Termux phone in this
 #       project. See docs/termux.md for what was and was not verified.
@@ -81,15 +81,45 @@ if [ ! -f "$AGENT_DIR/settings.json" ] && command -v node >/dev/null 2>&1; then
   node -e 'const fs=require("fs");const d=process.argv[1];fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+"/settings.json",JSON.stringify({defaultProvider:"chen",defaultModel:"尘",defaultThinkingLevel:"off"},null,2)+"\n")' "$AGENT_DIR"
 fi
 
-# API key (optional): if keys exist and CHEN_REQUIRE_AUTH=1, llama-server requires
+# API key (strong check by default): llama-server requires
 # Authorization: Bearer <key>.  Keys are created inside Pi via /create-key <name>
 # or with `chen --create-key <name>`; stored in ~/.config/chen/api-keys.txt.
+# If no key exists yet, a default key is generated now and printed once.
+# Set CHEN_REQUIRE_AUTH=0 to disable authentication.
 API_KEY_ARGS=()
-if [ "${CHEN_REQUIRE_AUTH:-0}" = "1" ] && [ -s "$CONFIG_DIR/api-keys.txt" ]; then
+AUTH_ENABLED="${CHEN_REQUIRE_AUTH:-1}"
+if [ "$AUTH_ENABLED" = "1" ]; then
+  mkdir -p "$CONFIG_DIR"
+  if [ ! -s "$CONFIG_DIR/api-keys.txt" ]; then
+    if command -v openssl >/dev/null 2>&1; then NEWKEY="$(openssl rand -hex 24)"; else NEWKEY="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; fi
+    printf 'default %s\n' "$NEWKEY" > "$CONFIG_DIR/api-keys.txt"
+    chmod 600 "$CONFIG_DIR/api-keys.txt" 2>/dev/null || true
+    echo "已自动创建 API key「default」：$NEWKEY"
+    echo "（Cherry Studio 等客户端把 API Key 填这串；也可 /create-key 或 chen --create-key <名字> 再建）"
+  fi
   awk 'NF >= 2 && $1 !~ /^#/ {print $2}' "$CONFIG_DIR/api-keys.txt" > "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true
   if [ -s "$CONFIG_DIR/api-keys.bare.txt" ]; then
     API_KEY_ARGS+=(--api-key-file "$CONFIG_DIR/api-keys.bare.txt")
   fi
+fi
+
+# Upgrade path: older deploy.sh wrote apiKey "local-no-key".  When strong auth
+# is enabled, point Pi at the key file automatically (no need to re-run deploy).
+if [ "$AUTH_ENABLED" = "1" ] && command -v node >/dev/null 2>&1 && [ -f "$AGENT_DIR/models.json" ]; then
+  MODELS_FILE="$AGENT_DIR/models.json" KEYFILE="$CONFIG_DIR/api-keys.txt" node <<'NODE_KEYS' || true
+const fs = require('fs');
+const f = process.env.MODELS_FILE, kf = process.env.KEYFILE;
+try {
+  const d = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const p = d.providers && d.providers.chen;
+  if (p && (!p.apiKey || p.apiKey === 'local-no-key')) {
+    const q = kf.replace(/'/g, "'\\''");
+    p.apiKey = `!awk 'NF >= 2 {print $2; exit}' '${q}'`;
+    fs.writeFileSync(f, JSON.stringify(d, null, 2) + '\n');
+    console.error('[chen] 已把 Pi models.json 的 apiKey 指向 key 文件');
+  }
+} catch (e) {}
+NODE_KEYS
 fi
 
 # ---- locate llama-server ---------------------------------------------------
@@ -184,6 +214,7 @@ if [ -t 1 ]; then
   echo "  服务: http://127.0.0.1:${CHEN_PORT}  (OpenAI: /v1, 模型: 尘)"
   echo "  上下文: ${CHEN_CTX} tokens"
   echo "  思考档位: off / low / high / max   (在 Pi 里输入 /thinking 切换)"
+  echo "  鉴权: $([ "$AUTH_ENABLED" = "1" ] && echo "已启用（API key 必需；chen --list-keys / /create-key）" || echo "已关闭（CHEN_REQUIRE_AUTH=0）")"
   echo "  常用: /model 选择模型  /thinking 切换思考  /mcp MCP  /help 帮助"
   echo "        /create-key <名字> 生成 API key (Cherry Studio 等)   /exit 退出并关闭 chen"
   echo "=============================================================="

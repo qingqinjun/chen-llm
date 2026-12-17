@@ -148,6 +148,16 @@ printf '%s\n' "$AGENT_DIR" > "$CONFIG_DIR/pi-agent-dir"
 # ---- 4. Pi models.json -----------------------------------------------------
 echo "==> [4/4] Writing Pi models.json (provider 'chen', model '尘')"
 mkdir -p "$AGENT_DIR"
+# Ensure at least one API key exists.  llama-server is started with
+# --api-key-file by default (strong key check), and Pi reads the same key file.
+KEYS_FILE="$CONFIG_DIR/api-keys.txt"
+if [ ! -s "$KEYS_FILE" ]; then
+  if command -v openssl >/dev/null 2>&1; then KEY="$(openssl rand -hex 24)"; else KEY="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; fi
+  printf 'default %s\n' "$KEY" > "$KEYS_FILE"
+  chmod 600 "$KEYS_FILE" 2>/dev/null || true
+  echo "    Created default API key: $KEY"
+  echo "    (use it as the API key for Cherry Studio; create more with /create-key <name>)"
+fi
 MODELS_FILE="$AGENT_DIR/models.json"
 if [ -f "$MODELS_FILE" ]; then
   BACKUP="${MODELS_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
@@ -157,12 +167,15 @@ fi
 
 MODELS_FILE="$MODELS_FILE" CHEN_PORT="$CHEN_PORT" \
 CHEN_PI_CONTEXT="$CHEN_PI_CONTEXT" CHEN_PI_MAX_TOKENS="$CHEN_PI_MAX_TOKENS" \
+CHEN_KEYS_FILE="$KEYS_FILE" \
 node <<'NODE'
 const fs = require('fs');
 const file = process.env.MODELS_FILE;
 const port = String(process.env.CHEN_PORT || '8080');
 const contextWindow = Number(process.env.CHEN_PI_CONTEXT || '1000000');
 const maxTokens = Number(process.env.CHEN_PI_MAX_TOKENS || '300000');
+const keysFile = process.env.CHEN_KEYS_FILE || '';
+const keyCmd = keysFile ? `!awk 'NF >= 2 {print $2; exit}' '${keysFile.replace(/'/g, "'\\''")}'` : '!awk \'NF >= 2 {print $2; exit}\' \"$HOME/.config/chen/api-keys.txt\"';
 
 let data = { $schema: 'https://pi.dev/schemas/models.schema.json', providers: {} };
 if (fs.existsSync(file)) {
@@ -180,7 +193,7 @@ data.providers.chen = {
   name: '尘 (local llama.cpp)',
   baseUrl: `http://127.0.0.1:${port}/v1`,
   api: 'openai-completions',
-  apiKey: 'local-no-key',
+  apiKey: keyCmd,
   models: [
     {
       id: '尘',

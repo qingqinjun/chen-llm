@@ -203,9 +203,10 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 - `/exit`：调用 `ctx.shutdown()` 退出 Pi；`chen`/`start.sh` 的 EXIT trap 会停掉它启动的 llama-server（`CHEN_KEEP_SERVER=1` 保留）。
 - `/create-key <名字>`：创建随机 48 位十六进制 key，保存到 `~/.config/chen/api-keys.txt`（600 权限；同名覆盖=轮换）。同时生成 `api-keys.bare.txt` 给 `llama-server --api-key-file` 用（每行一把 key）。
   - 外部客户端（Cherry Studio 等）：Base URL `http://127.0.0.1:8080/v1`，API Key 填生成的值，模型 id `尘`。
-  - **注意**：`/create-key` 生成的 key 只有在重启本地服务（重新 `chen`）后才会被 llama-server 加载；重启前服务未要求鉴权。
-  - 鉴权开关：默认 **不强制鉴权**（`CHEN_REQUIRE_AUTH=0`），任何本地客户端带任意非空 API Key 都可以访问 `/v1/*`。需要强制鉴权时用 `CHEN_REQUIRE_AUTH=1 chen` 启动（此时 start.sh 会传 `--api-key-file`，需要 api-keys.txt 至少一把 key，且新建 key 后要重启 chen 才生效）。
-  - 之所以默认不强制：同一台手机上可能同时存在多个环境（如 Termux 与 DSH 容器）的 `chen`，8080 端口先启动者占用，各自 key 文件位置不同，强制鉴权容易导致 Cherry Studio 报 401。默认关闭后，只要 `http://127.0.0.1:8080/v1` 有服务在跑，Cherry Studio 填任意 API Key 都能同步模型。
+  - **注意**：`/create-key` 生成的 key 只有在重启本地服务（重新 `chen`）后才会被 llama-server 加载；重启前服务使用启动时已加载的旧 key 列表（新 key 暂不可用，旧 key 仍可用）。
+  - 鉴权开关：默认 **强制校验**（`CHEN_REQUIRE_AUTH=1`）。start.sh 会把 `api-keys.txt` 中所有 key 导出成 bare 文件并传给 llama-server 的 `--api-key-file`；请求必须带 `Authorization: Bearer <key>`，否则 401。没有 key 文件时启动会自动创建并打印一个 `default` key。不需要鉴权时用 `CHEN_REQUIRE_AUTH=0 chen`。
+  - **注意**：llama-server 只在启动时读取 key 文件；在 Pi 里 `/create-key` 新建或轮换 key 后需要 `/exit` 退出并重新 `chen` 才会生效。
+  - **同一台手机上请只让一个环境占用 8080**：如果 DSH 容器里也有一个 `chen` 服务，Termux 的 `chen` 会复用那个服务；如果它的 key 文件/鉴权设置不同，Cherry 会 401。先停掉旧服务（`chen --status` 排查），再在 Termux 里重新 `chen` 启动自己的服务。
   - MCP 桥接（llama-server 内部启动的 mcp-remote）会带上 `Authorization` 与 `X-Chen-Api-Key` 头，不影响鉴权后的既有流程。
 - 本地推理提速：`chen`/`start.sh` 默认 `--thinking off`；启动后发一次 1-token 预热请求，避免进入 Pi 后第一句话再等完整初始化。
 
@@ -225,8 +226,8 @@ Pi 内扩展（`~/.pi/agent/extensions/chen-tools.ts`，由 deploy.sh 安装）�
 
 注意：
 
-- 如果提示 401：检查是否用 `CHEN_REQUIRE_AUTH=1` 强制鉴权；若是，请用当前 key 文件里的 key，或在生成新 key 后 `/exit` 退出并重新 `chen`。默认（不设 `CHEN_REQUIRE_AUTH`）不会 401。
-- 若 8080 已被另一个环境里的旧 `chen` 占用（比如 DSH 容器里之前启动的测试服务），Termux 的 `chen` 会复用它；如果它的鉴权设置不一致可能 401。此时先停掉旧服务（`chen --status` 查看；旧服务退出后重新 `chen` 就会自己拉起服务）。
+- 如果提示 401：当前默认已启用强校验。请确认 Cherry Studio 填的是**本机 `~/.config/chen/api-keys.txt` 里的最新 key**（`chen --create-key cherry` 或 Pi 里 `/create-key cherry` 会显示）；新建 key 后要 `/exit` 退出并重新 `chen` 让 llama-server 重新加载 key 文件。
+- 若 8080 被另一个环境里的旧 `chen` 占用（例如 DSH 容器里之前启动的测试服务），Termux 的 `chen` 会复用它；两个环境的 key 文件不同会 401。先停掉旧服务，再在 Termux 重新 `chen`。
 - 如果 Cherry Studio 运行在同一台手机上，`127.0.0.1:8080` 可以直接访问；不需要把服务暴露到局域网/公网。
-- 默认请求本地不要求 key（`CHEN_REQUIRE_AUTH=0`）；只有设置 `CHEN_REQUIRE_AUTH=1` 时 start.sh 才会给 llama-server 加 `--api-key-file`，此时必须带 key 才能访问 `/v1/*`。
+- 默认请求本地**必须带 key**（`CHEN_REQUIRE_AUTH=1`）；只有设置 `CHEN_REQUIRE_AUTH=0` 才关闭 `--api-key-file`，此时本地客户端可访问 `/v1/*`。
 - 如果只想临时用浏览器里的 Llama Chat，直接打开 `http://127.0.0.1:8080`（如果启用了鉴权，网页的 API 调用可能需要带 key 或在服务启动时不要求 key）。

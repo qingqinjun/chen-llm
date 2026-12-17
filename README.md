@@ -170,6 +170,8 @@ chen --exit                   # 请求退出正在运行的 Pi
 
 **Cherry Studio 接入填法：** Base URL / API 地址填 `http://127.0.0.1:8080/v1`，API Key 填 `chen --create-key cherry`（或 Pi 里 `/create-key cherry`）生成的那串，模型 ID 填 `尘`。
 
+**API Key 强校验（默认开启）：** start.sh 默认 `CHEN_REQUIRE_AUTH=1`，llama-server 启动时用 `--api-key-file` 加载 `~/.config/chen/api-keys.txt` 中的所有 key；没有 key 时会自动创建并打印一个名为 `default` 的 key。`/create-key` 或 `chen --create-key <名字>` 新建/轮换 key 后需要 `/exit` 退出并重新 `chen` 才生效。若确实不需要鉴权，可用 `CHEN_REQUIRE_AUTH=0 chen` 临时关闭。
+
 ### 本地推理加速说明
 
 - `chen` 默认 `--thinking off`（本地 CPU 推理快很多）；需要思考时在 Pi 里 `/thinking` 切到 `low`/`high`/`max`，或 `chen --thinking high`。
