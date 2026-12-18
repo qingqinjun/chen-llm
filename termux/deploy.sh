@@ -11,6 +11,7 @@
 #      local provider "chen" pointing at http://127.0.0.1:8080/v1
 #
 # Environment overrides:
+#   CHEN_MODEL_DIR=/storage/emulated/0/AI模型  where the GGUF model lives (also created here)
 #   CHEN_PORT=8080                         local llama-server port
 #   CHEN_PI_CONTEXT=1000000                contextWindow written to models.json
 #   CHEN_PI_MAX_TOKENS=300000              maxTokens written to models.json
@@ -54,6 +55,11 @@ CHEN_PI_MAX_TOKENS="${CHEN_PI_MAX_TOKENS:-300000}"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 CONFIG_DIR="$HOME/.config/chen"
 mkdir -p "$CONFIG_DIR"
+# Model folder: shortcuts (chen/start.sh/maestro.sh) look for *.gguf here.
+MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
+if ! mkdir -p "$MODEL_DIR" 2>/dev/null; then
+  echo "[warn] 无法创建模型目录 $MODEL_DIR（请先运行 termux-setup-storage 授权存储访问）" >&2
+fi
 # Optional post-deploy launch when called from termux/install.sh (--from-install).
 FROM_INSTALL=0
 for a in "$@"; do [ "$a" = "--from-install" ] && FROM_INSTALL=1; done
@@ -287,7 +293,13 @@ fi
 
 echo
 echo "Done."
-echo "  Model GGUF: put it under /storage/emulated/0/AI模型/ (or set CHEN_MODEL later)."
+if [ -d "$MODEL_DIR" ] && find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then
+  echo "  Model GGUF: found under $MODEL_DIR"
+else
+  echo "  Model GGUF: NOT found yet —— 把 GGUF（如 chen-Q4_K_M.gguf）放到："
+  echo "              $MODEL_DIR/"
+  echo "              （也可放任意子目录；之后用 chen 启动）"
+fi
 echo "  Start:      type 'chen'  (or bash \"$REPO_ROOT/termux/start.sh\")"
 echo "  Pi:         Pi 1.10.0 includes built-in MCP support — no extra extension is required."
 echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; see docs/mcp.md."

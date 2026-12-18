@@ -132,6 +132,8 @@ curl -fsSL https://raw.githubusercontent.com/qingqinjun/chen-llm/main/termux/ins
 它会安装 git/curl、克隆（或更新）仓库到 `~/chen-llm`，执行 `termux/deploy.sh`（Node.js / llama-cpp / Pi / models.json / `chen` 快捷命令 / Pi 扩展），然后直接启动 `chen` 进入对话。
 如果 8080 端口上已经有尘的服务，会复用它。
 
+同时会**自动创建模型目录** `/storage/emulated/0/AI模型/`（可用 `CHEN_MODEL_DIR` 覆盖），如果里面还没有 GGUF，会打印提示，让你把模型文件（如 `chen-Q4_K_M.gguf`）放到该目录（或任意子目录）。快捷命令 `chen` / `start.sh` 会自动在这个目录里找 `*.gguf`（优先名字含 `chen` 或 `尘` 的）。
+
 ### 手动步骤（等价）
 
 ```bash

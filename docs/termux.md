@@ -44,12 +44,14 @@ LLAMA_SRC=$HOME/.local/src/llama.cpp
 
 ## 3. 放置模型（脚本不包含模型文件）
 
-默认会在 `/storage/emulated/0/AI模型/` 下递归寻找 `*.gguf`，优先选择文件名含 `chen` 或 `尘` 的文件，否则取找到的第一个。可把 GGUF 放到该目录下任意子目录，例如：
+`install.sh` / `deploy.sh` 会自动创建模型目录 `/storage/emulated/0/AI模型/`（可用 `CHEN_MODEL_DIR` 覆盖），没有 GGUF 时会提示你把模型放进去。默认会在该目录下递归寻找 `*.gguf`，优先选择文件名含 `chen` 或 `尘` 的文件，否则取找到的第一个。可把 GGUF 放到该目录下任意子目录，例如：
 
 ```bash
 mkdir -p "/storage/emulated/0/AI模型"
 # 把你的 GGUF（如 chen-Q4_K_M.gguf）复制或下载到该目录
 ```
+
+模型本体不随仓库发布；可放在 ModelScope（魔搭）上下载，下载后放到上述目录即可。
 
 也可以显式指定：
 
