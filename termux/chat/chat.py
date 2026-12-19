@@ -514,6 +514,8 @@ def show_help():
     print("  /chat <目标对话>            恢复已加密的会话（隐藏输入密码）")
     print("  /chat <密码> <目标对话>     单行恢复（不回显，不记录）")
     print("  /chat setting               设置盐与密码（隐藏输入，不写历史；初始无密码 zip 会重新加密）")
+    print("  /salt                      设置公开盐（交互式隐藏输入）")
+    print("  /password setting           设置当前会话密码（交互式隐藏输入）")
     print("  /chat topic <主题>          修改当前会话主题")
     print("  /chat repass                更换密码（旧密码 -> 新密码，校验后替换）")
     print("  /chat list                  列出已保存的加密会话")
@@ -674,6 +676,24 @@ def interactive(session: Session, password=None, restored_from=None):
                     print(f"保存失败: {type(e).__name__}")
             else:
                 print("盐与密码已设置（会话为空，添加消息后退出时自动加密保存）")
+            continue
+        if s == "/salt" or s.startswith("/salt "):
+            # 设置公开盐（持久化到 user_salt.bin），不依赖 /chat setting，避免与 /chat 恢复流程冲突。
+            salt_text = read_secret("盐（隐藏输入）: ")
+            if not salt_text:
+                print("盐为空，未设置")
+                continue
+            set_user_salt_from_text(salt_text)
+            print("盐已设置（持久化到 user_salt.bin）")
+            continue
+        if s == "/password setting" or s.startswith("/password setting "):
+            # 设置当前会话的密码（仅内存，配合 /chat 保存时使用），不依赖 /chat setting。
+            pw = read_secret("密码（隐藏输入）: ")
+            if not pw:
+                print("密码为空，未设置")
+                continue
+            session.password = pw
+            print("密码已设置（会话为空，添加消息后退出时自动加密保存）")
             continue
         if s == "/chat repass" or s.startswith("/chat repass "):
             # 先选定目标存档（do_repass 内部会先列清单让输入编号），再读密码
