@@ -12,8 +12,8 @@
 #   4. sets up the 「尘」session: 对话名=尘，并设置盐与密码
 #      （使用 /salt（输入盐）与 /password setting（输入密码）命令，交互式隐藏输入；
 #       盐/密码也可用 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供；
-#       会先确保 termux/chat/chat.py 的 Python 依赖（pyzipper / cryptography）可导入，
-#       不可用时给出明确提示并终止，而不是直接抛导入错误）
+#       chat.py 的 pyzipper / cryptography 改为延迟导入，即使 Termux 装不上也能完成初始设置，
+#       装不上时给出提示继续，后续加密存档需在使用时再安装这两个依赖）
 #   5. runs termux/deploy.sh（nodejs、llama-cpp、Pi、models.json、chen 快捷命令、
 #      Pi 扩展）——即「更新指令」；之后直接输入 chen 启动
 #
@@ -86,9 +86,10 @@ echo "==[3/5] 设置「尘」会话（对话名=尘 + 盐/密码）"
 # 通过管道驱动 termux/chat/chat.py，完成对话名设置与盐/密码设置（隐藏输入）。
 # 盐/密码也可用环境变量 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供（不提供则交互式输入）。
 # 命令用 /salt（输入盐）与 /password setting（输入密码），与 /chat 前缀互不冲突。
-# chat.py 需要 pyzipper / cryptography，先确保可导入，避免导入直接崩溃。
+# chat.py 需要 pyzipper / cryptography 用于压缩/加密存档，但也可延迟导入，
+# 因此即使 Termux 装不上，初始设置（对话名 + 盐 + 密码）也能完成。
 if ! python3 -c 'import pyzipper, cryptography' >/dev/null 2>&1; then
-  echo "    chat.py 依赖缺失，正在安装 pyzipper / cryptography ..."
+  echo "    chat.py 依赖缺失（pyzipper / cryptography），尝试安装 ..."
   if python3 -m pip --version >/dev/null 2>&1; then
     python3 -m pip install --user pyzipper cryptography >/dev/null 2>&1 || true
   elif command -v pip3 >/dev/null 2>&1; then
@@ -99,10 +100,8 @@ if ! python3 -c 'import pyzipper, cryptography' >/dev/null 2>&1; then
   if python3 -c 'import pyzipper, cryptography' >/dev/null 2>&1; then
     echo "    依赖已就绪"
   else
-    echo "    [ERROR] chat.py 依赖（pyzipper / cryptography）仍不可用，无法设置「尘」会话。" >&2
-    echo "        请在 Termux 里手动安装：python3 -m pip install pyzipper cryptography" >&2
-    echo "        （或：pip3 install pyzipper cryptography）" >&2
-    exit 1
+    echo "    [warn] 未能自动安装 pyzipper / cryptography；chat.py 仍可完成「对话名 + 盐 + 密码」的初始设置，"
+    echo "          但后续加密存档（/chat save 等）需要先安装：python3 -m pip install pyzipper cryptography"
   fi
 fi
 CHAT_DIR="$REPO_DIR/termux/chat"

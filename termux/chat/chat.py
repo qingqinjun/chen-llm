@@ -26,8 +26,8 @@ import sys
 import zipfile
 from datetime import datetime
 
-import pyzipper
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+# pyzipper / cryptography 延迟导入：Termux 等环境可能未安装（也不一定能装），
+# 仅压缩/加密存档时才需要；初始设置（对话名、盐、密码）不依赖它们。
 
 # ---------------------------------------------------------------- 常量/路径
 # 成品存档固定放共享存储；私有目录优先环境变量 CHAT_PRIV，其次按平台推断
@@ -192,6 +192,7 @@ class Session:
 # 明文 zip： messages.jsonl + meta.json（meta 不含密码/钥匙）
 
 def _zip_bytes(messages, meta):
+    import pyzipper  # 延迟导入：Termux 可能未装 pyzipper
     buf = io.BytesIO()
     with pyzipper.ZipFile(buf, "w", compression=pyzipper.ZIP_DEFLATED) as z:
         z.writestr("messages.jsonl", "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages))
@@ -200,6 +201,7 @@ def _zip_bytes(messages, meta):
 
 
 def _unzip_bytes(zip_data):
+    import pyzipper  # 延迟导入：Termux 可能未装 pyzipper
     msgs, meta = [], {}
     with pyzipper.ZipFile(io.BytesIO(zip_data)) as z:
         names = z.namelist()
@@ -219,6 +221,7 @@ def archive_filename(topic):
 
 
 def encrypt_archive(session: Session, password: str):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # 延迟导入
     """加密压缩 -> 返回存档路径。
     格式：MAGIC(4) + user_salt(16) + pkg_salt(16) + nonce(12) + AES-256-GCM 密文。
     user_salt 由 /chat setting <盐> <密码> 设置（或默认随机）；盐是公开参数，随包携带。"""
@@ -240,6 +243,7 @@ def encrypt_archive(session: Session, password: str):
 
 
 def decrypt_archive(blob: bytes, password: str):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # 延迟导入
     """解密+解压，返回 (messages, meta, pkg_salt)。
     - CSV2：user_salt 在包头里（自包含）。
     - CSV1：旧格式，user_salt 在私有目录。
@@ -525,6 +529,7 @@ def show_help():
 
 # ---------------------------------------------------------------- repass
 def do_repass(old_password, new_password, target_archive=None):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # 延迟导入
     """用旧密码解开，用新密码重新加密，校验通过后删除旧文件。返回新文件路径或抛异常。"""
     if target_archive is None:
         # 当前会话有存档：用它的；否则列出让用户选
