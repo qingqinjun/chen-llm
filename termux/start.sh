@@ -46,6 +46,31 @@ if [ -z "${PI_CODING_AGENT_DIR:-}" ] && [ -f "$CONFIG_DIR/pi-agent-dir" ]; then
   export PI_CODING_AGENT_DIR="$(cat "$CONFIG_DIR/pi-agent-dir" 2>/dev/null || true)"
 fi
 CHEN_PORT="${CHEN_PORT:-8080}"
+
+# ---- URL 后缀（随机 8 位字母数字）与 HTTPS（与 maestro/chen.sh/Pi 扩展共用）----
+TLS_DIR="$CONFIG_DIR/tls"
+ensure_url_suffix() {
+  if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
+  CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
+    const fs=require("fs"),crypto=require("crypto"),path=require("path");
+    const p=process.env.CHEN_URL_CFG; let d={};
+    try{d=JSON.parse(fs.readFileSync(p,"utf8"));}catch(e){}
+    if(!/^[A-Za-z0-9]{8}$/.test(d.suffix||"")){
+      const a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let s="";const b=crypto.randomBytes(8);
+      for(let i=0;i<8;i++)s+=a[b[i]%a.length];
+      d.suffix=s; fs.mkdirSync(path.dirname(p),{recursive:true});
+      const t=p+".tmp~"; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); fs.chmodSync(t,0o600); fs.renameSync(t,p);
+    }
+    process.stdout.write(d.suffix);
+  ' 2>/dev/null || true
+}
+get_public_base() {
+  CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.env.CHEN_URL_CFG,"utf8"));process.stdout.write(d.public_base||"")}catch(e){}' 2>/dev/null || true
+}
+url_scheme() { if [ -f "$TLS_DIR/key.pem" ] && [ -f "$TLS_DIR/cert.pem" ]; then echo https; else echo http; fi; }
+URL_SUFFIX="$(ensure_url_suffix)"
+API_PREFIX="/$URL_SUFFIX"
+URL_SCHEME="$(url_scheme)"
 json_state_get() {
   # json_state_get KEY DEFAULT -> reads ~/.config/chen/state.json (empty if missing)
   [ -f "$CONFIG_DIR/state.json" ] || { printf '%s' "$2"; return; }
@@ -224,10 +249,13 @@ fi
 # ---- start or reuse llama-server via maestro (fallback on failure) ---------
 SERVER_PID=""
 HEALTHY=0
-if curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" 2>/dev/null | grep -q '"ok"'; then
+CURL_TLS=(); [ "$URL_SCHEME" = "https" ] && CURL_TLS=(-k)
+CURL_AUTH=()
+if [ "${AUTH_ENABLED:-1}" = "1" ] && [ -s "$CONFIG_DIR/api-keys.bare.txt" ]; then CURL_AUTH=(-H "Authorization: Bearer $(head -n 1 "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true)"); fi
+if curl -fsS "${CURL_TLS[@]}" "${CURL_AUTH[@]}" --max-time 2 "${URL_SCHEME}://127.0.0.1:${CHEN_PORT}${API_PREFIX}/health" 2>/dev/null | grep -q '"ok"'; then
   HEALTHY=1
   # reuse: but only if the running server already has the requested ctx
-  RUN_CTX="$(curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
+  RUN_CTX="$(curl -fsS "${CURL_TLS[@]}" "${CURL_AUTH[@]}" --max-time 2 "${URL_SCHEME}://127.0.0.1:${CHEN_PORT}${API_PREFIX}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
   if [ -n "$RUN_CTX" ] && [ "$RUN_CTX" != "$CHEN_CTX" ]; then
     HEALTHY=0
   else
@@ -265,8 +293,12 @@ if [ "$HEALTHY" != "1" ]; then
 fi
 
 sync_pi_context "$CHEN_CTX"
-echo "llama-server is ready: http://127.0.0.1:${CHEN_PORT} (OpenAI API at /v1)"
-echo "Web UI (optional): http://127.0.0.1:${CHEN_PORT}"
+PUBLIC_BASE="$(get_public_base)"
+echo "llama-server is ready: ${URL_SCHEME}://127.0.0.1:${CHEN_PORT}${API_PREFIX} (OpenAI API at ${API_PREFIX}/v1)"
+echo "Web UI (optional): ${URL_SCHEME}://127.0.0.1:${CHEN_PORT}${API_PREFIX}"
+if [ -n "$PUBLIC_BASE" ]; then
+  echo "Public URL: ${PUBLIC_BASE%/}${API_PREFIX} (OpenAI API at ${PUBLIC_BASE%/}${API_PREFIX}/v1)"
+fi
 
 if ! command -v pi >/dev/null 2>&1; then
   echo "[ERROR] 'pi' not found. Run 'bash termux/deploy.sh' first." >&2
@@ -310,6 +342,10 @@ fi
 THINKING="${CHEN_THINKING:-off}"
 PENDING_RESTART="$CONFIG_DIR/restart.pending"
 STATE_FILE="$CONFIG_DIR/state.json"
+# 本机自签 https：让 Node/Pi 信任 $CONFIG_DIR/tls/cert.pem
+if [ -f "$CONFIG_DIR/tls/cert.pem" ]; then
+  export NODE_EXTRA_CA_CERTS="$CONFIG_DIR/tls/cert.pem"
+fi
 
 while true; do
   echo "Starting Pi with provider 'chen', model '尘', thinking '${THINKING}' ..."

@@ -5,6 +5,9 @@
 //                          local llama-server it started; CHEN_KEEP_SERVER=1 keeps it)
 //   /create-key NAME       create (or rotate) an API key for the local
 //                          OpenAI-compatible endpoint (external clients)
+//   /kill key NAME         remove an API key by name
+//   /URL setting           regenerate the random 8-char URL suffix (not free
+//                          input) and restart llama-server with the new prefix
 //   /ctx [N]               show or change llama-server context size (default 328000);
 //                          restarts llama-server and keeps the chat history
 //   /t [N]                 show or change llama-server threads (default 2);
@@ -47,6 +50,52 @@ function modelsFile(): string {
 }
 function stateFile(): string {
   return cfg("state.json");
+}
+function urlStateFile(): string {
+  return cfg("url.json");
+}
+
+// ---- URL suffix (8 random letters/digits) shared with start.sh / chen --------
+function randomSuffix(): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = crypto.randomBytes(8);
+  let out = "";
+  for (let i = 0; i < 8; i++) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+function readUrlState(): { suffix: string; public_base?: string; https?: boolean } {
+  const d = readJson<any>(urlStateFile(), {});
+  if (typeof d.suffix !== "string" || !/^[A-Za-z0-9]{8}$/.test(d.suffix)) {
+    d.suffix = randomSuffix();
+    writeJson(urlStateFile(), d);
+  }
+  return d;
+}
+function scheme(): string {
+  try {
+    return fs.existsSync(cfg("tls/key.pem")) && fs.existsSync(cfg("tls/cert.pem")) ? "https" : "http";
+  } catch {
+    return "http";
+  }
+}
+function chenUrl(path = ""): string {
+  const u = readUrlState();
+  const p = String(path || "").replace(/^\/+/, "");
+  const base = u.public_base ? String(u.public_base).replace(/\/+$/, "") : `${scheme()}://127.0.0.1:${port()}`;
+  return `${base}/${u.suffix}${p ? "/" + p : ""}`;
+}
+// keep Pi's local provider baseUrl in sync with the current suffix/scheme
+function syncModelsBaseUrl(): void {
+  try {
+    const mf = path.join(agentDir(), "models.json");
+    if (!fs.existsSync(mf)) return;
+    const data = readJson<any>(mf, null);
+    if (!data || !data.providers || !data.providers.chen) return;
+    data.providers.chen.baseUrl = chenUrl("v1");
+    const tmp = mf + ".tmp." + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+    fs.renameSync(tmp, mf);
+  } catch {}
 }
 
 function ensureDir(): void {
@@ -279,6 +328,7 @@ export default function (pi: any) {
   // Register saved cloud models + restore the selected model at session start.
   pi.on("session_start", async (_event: any, ctx: any) => {
     const st0 = readJson<any>(stateFile(), {});
+    try { syncModelsBaseUrl(); } catch {}
     // ensure Pi's status line matches the actual llama-server context
     try {
       const cur0 = readCurrentCtxThreads();
@@ -373,14 +423,128 @@ export default function (pi: any) {
           key,
           "",
           "客户端配置（Cherry Studio 等）：",
-          `  Base URL（API 地址）：http://127.0.0.1:${port()}/v1`,
+          `  Base URL（API 地址）：${chenUrl("v1")}`,
           `  API Key：${key}`,
           "  模型 ID：尘",
+          `  完整 URL：${chenUrl("")}`,
+          `  OpenAI: ${chenUrl("v1")}`,
           "如果本地 llama-server 还没有加载 key 文件，请 /exit 退出后重新运行 chen。",
           `保存位置：${file}`,
         ].join("\n"),
         "info",
       );
+    },
+  });
+
+  pi.registerCommand("URL", {
+    description: "重置 URL 后缀（随机 8 位，不可自由输入）：/URL setting；/URL 查看当前 URL",
+    handler: async (args: string, ctx: any) => {
+      const st = readJson<any>(stateFile(), {});
+      const cur = readUrlState();
+      if (!args.trim() || args.trim() !== "setting") {
+        ctx.ui.notify(
+          [
+            `当前 URL：${chenUrl("")}`,
+            `OpenAI：${chenUrl("v1")}`,
+            `后缀：${cur.suffix}`,
+            "用法: /URL setting  重置后缀（随机生成，然后重启 llama-server）",
+          ].join("\n"),
+          "info",
+        );
+        return;
+      }
+      const old = cur.suffix;
+      const next = randomSuffix();
+      while (next === old) {
+        // extremely unlikely; ensure it actually changes
+        cur.suffix = randomSuffix();
+      }
+      const st2 = readUrlState();
+      st2.suffix = next;
+      writeJson(urlStateFile(), st2);
+      syncModelsBaseUrl();
+      ctx.ui.notify(
+        `URL 后缀已重置：${old} → ${next}\n新完整 URL：${chenUrl("")}\nOpenAI：${chenUrl("v1")}\n正在重启 llama-server ...`,
+        "info",
+      );
+      // 重启 llama-server：优先通过启动器请求重启（Termux 的 start.sh 会处理 restart.pending），
+      // 否则直接调用可用的 maestro.sh / start.sh。
+      const sessionFile = (() => {
+        try { return ctx.sessionManager?.getSessionFile?.() || ""; } catch { return ""; }
+      })();
+      st.restartPending = true;
+      st.restartReason = "URL suffix changed";
+      st.resumeSession = sessionFile;
+      writeJson(stateFile(), st);
+      try {
+        const repoRoot = envVal("CHEN_REPO_ROOT", "");
+        const cands: string[] = [];
+        if (repoRoot) cands.push(path.join(repoRoot, "termux", "maestro.sh"));
+        cands.push(cfg("maestro.sh"));
+        cands.push("/storage/emulated/0/AI模型/06_模型/尘-基座试用/start.sh");
+        let started = false;
+        const underLauncher = fs.existsSync(cfg("launcher.pid"));
+        if (!underLauncher) {
+          const m = cands.find((c) => c.endsWith("maestro.sh") && fs.existsSync(c)) || "";
+          if (m) {
+            const ch = spawn("/bin/bash", [m, "restart"], { detached: true, stdio: "ignore", env: process.env });
+            ch.unref(); started = true;
+          } else {
+            const start = cands.find((c) => c.endsWith("start.sh") && fs.existsSync(c)) || "";
+            if (start) { const ch = spawn("/bin/bash", [start], { detached: true, stdio: "ignore", env: process.env }); ch.unref(); started = true; }
+          }
+        }
+        ctx.ui.notify(
+          started
+            ? "URL 后缀已重置，llama-server 正在用新后缀重启（如连接失败请 /exit 后重新 chen）。"
+            : "已记录 URL 后缀重置；请 /exit 后重新 chen 让 llama-server 用新后缀启动。",
+          "info",
+        );
+      } catch (e) {
+        ctx.ui.notify("重启 llama-server 失败，请手动 /exit 后重新 chen。", "warning");
+      }
+      ctx.shutdown();
+    },
+  });
+
+  pi.registerCommand("url", {
+    description: "/URL 的别名：查看或重置 URL 后缀",
+    handler: async (args: string, ctx: any) => {
+      const cmd = "URL";
+      // reuse the URL command logic by invoking the registered handler is not exposed; duplicate minimal logic
+      const cur = readUrlState();
+      if (!args.trim() || args.trim() !== "setting") {
+        ctx.ui.notify(`当前 URL：${chenUrl("")}\nOpenAI：${chenUrl("v1")}\n后缀：${cur.suffix}`, "info");
+        return;
+      }
+      const next = randomSuffix();
+      cur.suffix = next;
+      writeJson(urlStateFile(), cur);
+      syncModelsBaseUrl();
+      ctx.ui.notify(`URL 后缀已重置：${next}\n新完整 URL：${chenUrl("")}\nOpenAI：${chenUrl("v1")}\n请 /exit 后重新 chen 使新后缀生效。`, "info");
+    },
+  });
+
+  pi.registerCommand("kill", {
+    description: "清除 API key：/kill key <名称>",
+    handler: async (args: string, ctx: any) => {
+      const parts = args.trim().split(/\s+/);
+      if (parts[0] !== "key" || !parts[1]) {
+        ctx.ui.notify("用法: /kill key <名称>", "info");
+        return;
+      }
+      const name = parts[1];
+      const file = keysFile();
+      const lines = readEntries(file);
+      const kept = lines.filter((l) => l.split(/\s+/)[0] !== name);
+      if (kept.length === lines.length) {
+        ctx.ui.notify(`没有名为「${name}」的 key`, "error");
+        return;
+      }
+      writePrivate(file, kept.join("\n") + (kept.length ? "\n" : ""));
+      const bare = kept.map((l) => l.split(/\s+/)[1] || "").filter(Boolean).join("\n") + (kept.length ? "\n" : "");
+      writePrivate(cfg("api-keys.bare.txt"), bare);
+      ctx.ui.notify(`已清除 API key「${name}」。正在运行的 llama-server 需重启（/exit 后重新 chen）才生效。`, "info");
     },
   });
 

@@ -55,7 +55,39 @@ find_llama() {
   printf '%s' "$b"
 }
 
-healthy() { curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" 2>/dev/null | grep -q '"ok"'; }
+# ---- URL 后缀（随机 8 位字母数字）与 HTTPS（与 chen.sh / start.sh / Pi 扩展共用）----
+URL_CFG="$CONFIG_DIR/url.json"
+TLS_DIR="$CONFIG_DIR/tls"
+ensure_url_suffix() {
+  if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
+  CHEN_URL_CFG="$URL_CFG" node -e '
+    const fs=require("fs"),crypto=require("crypto"),path=require("path");
+    const p=process.env.CHEN_URL_CFG; let d={};
+    try{d=JSON.parse(fs.readFileSync(p,"utf8"));}catch(e){}
+    if(!/^[A-Za-z0-9]{8}$/.test(d.suffix||"")){
+      const a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let s="";const b=crypto.randomBytes(8);
+      for(let i=0;i<8;i++)s+=a[b[i]%a.length];
+      d.suffix=s; fs.mkdirSync(path.dirname(p),{recursive:true});
+      const t=p+".tmp~"; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); fs.chmodSync(t,0o600); fs.renameSync(t,p);
+    }
+    process.stdout.write(d.suffix);
+  ' 2>/dev/null
+}
+get_public_base() {
+  CHEN_URL_CFG="$URL_CFG" node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.env.CHEN_URL_CFG,"utf8"));process.stdout.write(d.public_base||"")}catch(e){}' 2>/dev/null || true
+}
+url_scheme() { if [ -f "$TLS_DIR/key.pem" ] && [ -f "$TLS_DIR/cert.pem" ]; then echo https; else echo http; fi; }
+api_prefix() { printf '/%s' "$(ensure_url_suffix)"; }
+
+healthy() {
+  local scheme prefix curl_tls=() curl_auth=()
+  scheme="$(url_scheme)"; prefix="$(api_prefix)"
+  [ "$scheme" = "https" ] && curl_tls=(-k)
+  if [ "${CHEN_REQUIRE_AUTH:-1}" = "1" ] && [ -s "$CONFIG_DIR/api-keys.bare.txt" ]; then
+    curl_auth=(-H "Authorization: Bearer $(head -n 1 "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true)")
+  fi
+  curl -fsS "${curl_tls[@]}" "${curl_auth[@]}" --max-time 2 "$scheme://127.0.0.1:${CHEN_PORT}${prefix}/health" 2>/dev/null | grep -q '"ok"'
+}
 
 json_get() { node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const v=d[process.argv[2]];if(v!==undefined&&v!==null)console.log(v)}catch(e){}' "$CONFIG_DIR/state.json" "$1" 2>/dev/null || true; }
 json_set() {
@@ -114,10 +146,15 @@ try_start() {
   # try_start ctx threads -> 0 if healthy
   local ctx="$1" threads="$2" model="$3" bin="$4" log="$CONFIG_DIR/llama-server.log"
   # memory guard: if we know all cores + the model, avoid absurd settings; otherwise try anyway
+  local scheme prefix tls_args=()
+  scheme="$(url_scheme)"; prefix="$(api_prefix)"
+  if [ "$scheme" = "https" ]; then tls_args=(--ssl-key-file "$TLS_DIR/key.pem" --ssl-cert-file "$TLS_DIR/cert.pem"); fi
   "$bin" \
     --model "$model" \
     --alias "尘" \
+    --api-prefix "$prefix" \
     --host 127.0.0.1 --port "$CHEN_PORT" \
+    "${tls_args[@]}" \
     --ctx-size "$ctx" \
     --parallel 1 \
     --threads "$threads" --threads-batch "$threads" \
@@ -157,7 +194,10 @@ do_start() {
   if [ -z "$model" ] || [ ! -f "$model" ]; then echo "[maestro] 找不到 GGUF 模型文件" >&2; return 1; fi
   build_auth_args
   if healthy; then
-    local hctx; hctx="$(curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
+    local hctx scheme0 prefix0 curl_tls0=()
+    scheme0="$(url_scheme)"; prefix0="$(api_prefix)"
+    [ "$scheme0" = "https" ] && curl_tls0=(-k)
+    hctx="$(curl -fsSk "${curl_tls0[@]}" --max-time 2 "$scheme0://127.0.0.1:${CHEN_PORT}${prefix0}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
     if [ -n "$hctx" ] && [ "$hctx" != "$ctx" ]; then
       echo "[maestro] 端口 $CHEN_PORT 上已有服务 (ctx=$hctx)，重启为请求的 ctx=$ctx ..."
       stop_server
@@ -169,7 +209,10 @@ do_start() {
     fi
   fi
   stop_server
-  echo "[maestro] 启动 llama-server：ctx=$ctx threads=$threads"
+  local scheme1 prefix1
+  scheme1="$(url_scheme)"; prefix1="$(api_prefix)"
+  echo "[maestro] 启动 llama-server：ctx=$ctx threads=$threads  URL=${scheme1}://127.0.0.1:${CHEN_PORT}${prefix1}"
+  local pub1; pub1="$(get_public_base)"; [ -n "$pub1" ] && echo "[maestro] 公网 URL：${pub1%/}${prefix1}"
   if try_start "$ctx" "$threads" "$model" "$bin"; then
     write_env "$ctx" "$threads"
     json_set ctx "$ctx" threads "$threads" lastGoodCtx "$ctx" lastGoodThreads "$threads"
@@ -200,7 +243,9 @@ case "$cmd" in
   status)
     if healthy; then
       hctx="$(curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/health" >/dev/null && curl -fsS --max-time 2 "http://127.0.0.1:${CHEN_PORT}/props" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const d=JSON.parse(s);console.log(d.default_generation_settings?.n_ctx||"")}catch(e){}})' 2>/dev/null || true)"
-      echo "llama-server: 运行中 http://127.0.0.1:${CHEN_PORT} ctx=${hctx:-?} threads=$(json_get threads || echo "${DEFAULT_THREADS}")"
+      local s0 p0
+      s0="$(url_scheme)"; p0="$(api_prefix)"
+      echo "llama-server: 运行中 ${s0}://127.0.0.1:${CHEN_PORT}${p0} ctx=${hctx:-?} threads=$(json_get threads || echo "${DEFAULT_THREADS}")"
     else
       echo "llama-server: 未运行 (端口 ${CHEN_PORT})"
     fi

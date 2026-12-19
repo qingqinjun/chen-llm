@@ -10,6 +10,9 @@
 #   chen --keep-server   keep llama-server running after Pi exits
 #   chen --create-key N  create/rotate API key NAME for external clients
 #   chen --list-keys     list key names (not the secrets)
+#   chen --kill-key N    remove API key NAME
+#   chen --url           show current URL (8-char suffix)
+#   chen --url-reset     reset URL suffix (random, not free input)
 #   chen --exit          gracefully exit a running Pi via its /exit extension
 #   chen --status        show local server / key status
 #   chen --help
@@ -44,6 +47,9 @@ while [ $# -gt 0 ]; do
     --keep-server) CHEN_KEEP_SERVER=1; shift ;;
     --create-key) [ $# -ge 2 ] || { echo "chen: --create-key needs a name" >&2; exit 2; }; ACTION="create-key"; KEY_NAME="$2"; shift 2 ;;
     --list-keys) ACTION="list-keys"; shift ;;
+    --kill-key) [ $# -ge 2 ] || { echo "chen: --kill-key needs a name" >&2; exit 2; }; ACTION="kill-key"; KEY_NAME="$2"; shift 2 ;;
+    --url) ACTION="url"; shift ;;
+    --url-reset) ACTION="url-reset"; shift ;;
     --exit) ACTION="exit"; shift ;;
     --status) ACTION="status"; shift ;;
     --help|-h) ACTION="help"; shift ;;
@@ -63,6 +69,39 @@ new_key() {
   else
     od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
   fi
+}
+
+TLS_DIR="$CONFIG_DIR/tls"
+url_scheme() { if [ -f "$TLS_DIR/key.pem" ] && [ -f "$TLS_DIR/cert.pem" ]; then echo https; else echo http; fi; }
+ensure_url_suffix() {
+  if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
+  CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
+    const fs=require("fs"),crypto=require("crypto"),path=require("path");
+    const p=process.env.CHEN_URL_CFG; let d={};
+    try{d=JSON.parse(fs.readFileSync(p,"utf8"));}catch(e){}
+    if(!/^[A-Za-z0-9]{8}$/.test(d.suffix||"")){
+      const a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let s="";const b=crypto.randomBytes(8);
+      for(let i=0;i<8;i++)s+=a[b[i]%a.length];
+      d.suffix=s; fs.mkdirSync(path.dirname(p),{recursive:true});
+      const t=p+".tmp~"; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); fs.chmodSync(t,0o600); fs.renameSync(t,p);
+    }
+    process.stdout.write(d.suffix);
+  ' 2>/dev/null || true
+}
+reset_url_suffix() {
+  CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
+    const fs=require("fs"),crypto=require("crypto"),path=require("path");
+    const p=process.env.CHEN_URL_CFG; let d={};
+    try{d=JSON.parse(fs.readFileSync(p,"utf8"));}catch(e){}
+    const a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let s="";const b=crypto.randomBytes(8);
+    for(let i=0;i<8;i++)s+=a[b[i]%a.length];
+    d.suffix=s; fs.mkdirSync(path.dirname(p),{recursive:true});
+    const t=p+".tmp~"; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); fs.chmodSync(t,0o600); fs.renameSync(t,p);
+    process.stdout.write(s);
+  ' 2>/dev/null || true
+}
+get_public_base() {
+  CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.env.CHEN_URL_CFG,"utf8"));process.stdout.write(d.public_base||"")}catch(e){}' 2>/dev/null || true
 }
 
 write_key_file() {
@@ -93,10 +132,16 @@ case "$ACTION" in
     write_key_file "$NAME" "$KEY"
     echo "已创建/更新 API key「$NAME」："
     echo "  $KEY"
+    URL_SUFFIX_C="$(ensure_url_suffix)"; URL_SCHEME_C="$(url_scheme)"; PUBLIC_BASE_C="$(get_public_base)"
     echo "客户端配置（Cherry Studio 等）："
-    echo "  Base URL（API 地址）：http://127.0.0.1:${CHEN_PORT:-8080}/v1"
+    if [ -n "$PUBLIC_BASE_C" ]; then
+      echo "  Base URL（API 地址）：${PUBLIC_BASE_C%/}/${URL_SUFFIX_C}/v1"
+    else
+      echo "  Base URL（API 地址）：${URL_SCHEME_C}://127.0.0.1:${CHEN_PORT:-8080}/${URL_SUFFIX_C}/v1"
+    fi
     echo "  API Key：$KEY"
     echo "  模型 ID：尘"
+    echo "  完整 URL：${URL_SCHEME_C}://127.0.0.1:${CHEN_PORT:-8080}/${URL_SUFFIX_C}"
     echo "已在 llama-server 运行且用 --api-key-file 启动时立即生效；否则请重启本地服务（/exit 后再次 chen）。"
     exit 0 ;;
   list-keys)
@@ -107,10 +152,32 @@ case "$ACTION" in
       echo "还没有 API key。用 chen --create-key <名字> 创建。"
     fi
     exit 0 ;;
+  kill-key)
+    NAME="$(sanitize_key_name "${KEY_NAME:-}")"
+    if [ -z "$NAME" ]; then echo "用法: chen --kill-key <名字>"; exit 2; fi
+    if [ ! -s "$KEYS_FILE" ]; then echo "没有 API key 文件"; exit 1; fi
+    awk -v n="$NAME" '$1 != n' "$KEYS_FILE" > "$KEYS_FILE.tmp" || true
+    if cmp -s "$KEYS_FILE" "$KEYS_FILE.tmp" 2>/dev/null; then echo "没有名为「$NAME」的 key"; rm -f "$KEYS_FILE.tmp"; exit 1; fi
+    mv "$KEYS_FILE.tmp" "$KEYS_FILE"; chmod 600 "$KEYS_FILE" 2>/dev/null || true
+    awk 'NF >= 2 && $1 !~ /^#/ {print $2}' "$KEYS_FILE" > "$CONFIG_DIR/api-keys.bare.txt" 2>/dev/null || true
+    echo "已清除 API key「$NAME」（重启 chen 后生效）"
+    exit 0 ;;
+  url)
+    SUF="$(ensure_url_suffix)"; SCHEME="$(url_scheme)"; PUB="$(get_public_base)"
+    echo "URL: ${SCHEME}://127.0.0.1:${CHEN_PORT:-8080}/${SUF}   (OpenAI: /${SUF}/v1)"
+    [ -n "$PUB" ] && echo "公网 URL: ${PUB%/}/${SUF}   (OpenAI: ${PUB%/}/${SUF}/v1)"
+    exit 0 ;;
+  url-reset)
+    NEW="$(reset_url_suffix)"; SCHEME="$(url_scheme)"
+    echo "已重置 URL 后缀: $NEW"
+    echo "  URL: ${SCHEME}://127.0.0.1:${CHEN_PORT:-8080}/${NEW}   (OpenAI: /${NEW}/v1)"
+    echo "注意：正在运行的 llama-server 需要重启后使用新后缀。"
+    exit 0 ;;
   status)
     PORT="${CHEN_PORT:-8080}"
-    if curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/health" 2>/dev/null | grep -q '"ok"'; then
-      echo "llama-server: 运行中 http://127.0.0.1:${PORT}（/health ok）"
+    SUF_S="$(ensure_url_suffix)"; SCHEME_S="$(url_scheme)"
+    if curl -fsSk --max-time 2 -H "Authorization: Bearer $(awk 'NF>=2{print $2; exit}' "$KEYS_FILE" 2>/dev/null || true)" "${SCHEME_S}://127.0.0.1:${PORT}/${SUF_S}/health" 2>/dev/null | grep -q '"ok"'; then
+      echo "llama-server: 运行中 ${SCHEME_S}://127.0.0.1:${PORT}/${SUF_S}（/health ok）"
     else
       echo "llama-server: 未运行（或端口 ${PORT} 无响应）"
     fi

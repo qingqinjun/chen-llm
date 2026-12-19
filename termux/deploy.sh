@@ -177,9 +177,31 @@ if [ -f "$MODELS_FILE" ]; then
   echo "    Existing models.json backed up to: $BACKUP"
 fi
 
+# ---- URL 后缀与 HTTPS 证书（与 chen.sh/maestro.sh/start.sh/Pi 扩展共用）----
+mkdir -p "$CONFIG_DIR/tls"
+if [ ! -f "$CONFIG_DIR/tls/key.pem" ] || [ ! -f "$CONFIG_DIR/tls/cert.pem" ]; then
+  if command -v openssl >/dev/null 2>&1; then
+    openssl req -x509 -newkey rsa:2048 -keyout "$CONFIG_DIR/tls/key.pem" -out "$CONFIG_DIR/tls/cert.pem" -days 3650 -nodes -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1 || true
+    chmod 600 "$CONFIG_DIR/tls/key.pem" "$CONFIG_DIR/tls/cert.pem" 2>/dev/null || true
+  fi
+fi
+CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
+  const fs=require("fs"),crypto=require("crypto"),path=require("path");
+  const p=process.env.CHEN_URL_CFG; let d={};
+  try{d=JSON.parse(fs.readFileSync(p,"utf8"));}catch(e){}
+  if(!/^[A-Za-z0-9]{8}$/.test(d.suffix||"")){
+    const a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let s="";const b=crypto.randomBytes(8);
+    for(let i=0;i<8;i++)s+=a[b[i]%a.length];
+    d.suffix=s; fs.mkdirSync(path.dirname(p),{recursive:true});
+    const t=p+".tmp~"; fs.writeFileSync(t,JSON.stringify(d,null,2)+"\n"); fs.chmodSync(t,0o600); fs.renameSync(t,p);
+  }
+' 2>/dev/null || true
+CHEN_URL_SUFFIX="$(CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e 'const fs=require("fs");try{process.stdout.write(JSON.parse(fs.readFileSync(process.env.CHEN_URL_CFG,"utf8")).suffix||"")}catch(e){}' 2>/dev/null || true)"
+if [ -f "$CONFIG_DIR/tls/key.pem" ] && [ -f "$CONFIG_DIR/tls/cert.pem" ]; then CHEN_URL_PREFIX_SCHEME="https"; else CHEN_URL_PREFIX_SCHEME="http"; fi
+
 MODELS_FILE="$MODELS_FILE" CHEN_PORT="$CHEN_PORT" \
 CHEN_PI_CONTEXT="$CHEN_PI_CONTEXT" CHEN_PI_MAX_TOKENS="$CHEN_PI_MAX_TOKENS" \
-CHEN_KEYS_FILE="$KEYS_FILE" \
+CHEN_KEYS_FILE="$KEYS_FILE" CHEN_URL_SUFFIX="$CHEN_URL_SUFFIX" CHEN_URL_PREFIX_SCHEME="$CHEN_URL_PREFIX_SCHEME" \
 node <<'NODE'
 const fs = require('fs');
 const file = process.env.MODELS_FILE;
@@ -203,7 +225,7 @@ if (!data.$schema) data.$schema = 'https://pi.dev/schemas/models.schema.json';
 
 data.providers.chen = {
   name: '尘 (local llama.cpp)',
-  baseUrl: `http://127.0.0.1:${port}/v1`,
+  baseUrl: `${process.env.CHEN_URL_PREFIX_SCHEME || 'http'}://127.0.0.1:${port}/${process.env.CHEN_URL_SUFFIX || ''}/v1`,
   api: 'openai-completions',
   apiKey: keyCmd,
   models: [
