@@ -82,6 +82,12 @@ else
   echo "    请先在 Termux 里运行 termux-setup-storage，然后把 GGUF 放进: $MODEL_DIR/"
 fi
 
+# 会话存档目录：保存的对话固定写入该共享路径，缺失则创建（聊天脚本启动也会再次创建）。
+SESSDIR="${CHEN_CHAT_WS:-/storage/emulated/0/AI工作区/会话}"
+mkdir -p "$SESSDIR" 2>/dev/null || echo "    无法创建会话存档目录 $SESSDIR（可能缺少存储授权），请运行 termux-setup-storage 后再重跑" >&2
+echo "    会话存档目录（保存的对话写入此路径，缺失已创建）: $SESSDIR"
+export CHAT_WS="$SESSDIR"
+
 echo "==[3/5] 设置「尘」会话（对话名=尘 + 盐/密码）"
 # 通过管道驱动 termux/chat/chat.py，完成对话名设置与盐/密码设置（隐藏输入）。
 # 盐/密码也可用环境变量 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供（不提供则交互式输入）。
