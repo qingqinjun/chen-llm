@@ -11,7 +11,9 @@
 #   3. creates the shared model folder (default /storage/emulated/0/AI模型)
 #   4. sets up the 「尘」session: 对话名=尘，并设置盐与密码
 #      （使用 /salt（输入盐）与 /password setting（输入密码）命令，交互式隐藏输入；
-#       盐/密码也可用 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供）
+#       盐/密码也可用 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供；
+#       会先确保 termux/chat/chat.py 的 Python 依赖（pyzipper / cryptography）可导入，
+#       不可用时给出明确提示并终止，而不是直接抛导入错误）
 #   5. runs termux/deploy.sh（nodejs、llama-cpp、Pi、models.json、chen 快捷命令、
 #      Pi 扩展）——即「更新指令」；之后直接输入 chen 启动
 #
@@ -84,6 +86,25 @@ echo "==[3/5] 设置「尘」会话（对话名=尘 + 盐/密码）"
 # 通过管道驱动 termux/chat/chat.py，完成对话名设置与盐/密码设置（隐藏输入）。
 # 盐/密码也可用环境变量 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供（不提供则交互式输入）。
 # 命令用 /salt（输入盐）与 /password setting（输入密码），与 /chat 前缀互不冲突。
+# chat.py 需要 pyzipper / cryptography，先确保可导入，避免导入直接崩溃。
+if ! python3 -c 'import pyzipper, cryptography' >/dev/null 2>&1; then
+  echo "    chat.py 依赖缺失，正在安装 pyzipper / cryptography ..."
+  if python3 -m pip --version >/dev/null 2>&1; then
+    python3 -m pip install --user pyzipper cryptography >/dev/null 2>&1 || true
+  elif command -v pip3 >/dev/null 2>&1; then
+    pip3 install --user pyzipper cryptography >/dev/null 2>&1 || true
+  elif command -v pkg >/dev/null 2>&1; then
+    pkg install -y python3-pyzipper python3-cryptography >/dev/null 2>&1 || true
+  fi
+  if python3 -c 'import pyzipper, cryptography' >/dev/null 2>&1; then
+    echo "    依赖已就绪"
+  else
+    echo "    [ERROR] chat.py 依赖（pyzipper / cryptography）仍不可用，无法设置「尘」会话。" >&2
+    echo "        请在 Termux 里手动安装：python3 -m pip install pyzipper cryptography" >&2
+    echo "        （或：pip3 install pyzipper cryptography）" >&2
+    exit 1
+  fi
+fi
 CHAT_DIR="$REPO_DIR/termux/chat"
 SALT="${CHEN_CHAT_SALT:-}"
 PW="${CHEN_CHAT_PW:-}"
