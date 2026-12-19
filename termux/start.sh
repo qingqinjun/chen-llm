@@ -105,10 +105,16 @@ if [ -n "${1:-}" ]; then
 elif [ -n "${CHEN_MODEL:-}" ]; then
   MODEL="$CHEN_MODEL"
 elif [ -d "$MODEL_DIR" ]; then
-  # Prefer files whose names contain chen / 尘, otherwise the first GGUF.
-  MODEL="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null | sort | head -n 1 || true)"
+  # 优先「尘-基座试用」目录；显式排除「尘-基座备份」，避免 sort 后备份排在前面被选中。
+  MODEL="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
+      | grep -v '/尘-基座备份/' | grep -E '/尘-基座试用/' | sort -r | head -n 1 || true)"
   if [ -z "$MODEL" ]; then
-    MODEL="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null | sort | head -n 1 || true)"
+    MODEL="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
+      | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
+  fi
+  if [ -z "$MODEL" ]; then
+    MODEL="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null \
+      | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
   fi
 fi
 if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then

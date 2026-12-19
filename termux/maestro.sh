@@ -36,8 +36,15 @@ find_model() {
   if [ -n "${CHEN_MODEL:-}" ] && [ -f "$CHEN_MODEL" ]; then printf '%s' "$CHEN_MODEL"; return 0; fi
   if [ -n "${1:-}" ] && [ -f "$1" ]; then printf '%s' "$1"; return 0; fi
   local p
-  p="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null | sort | head -n 1 || true)"
-  [ -n "$p" ] || p="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null | sort | head -n 1 || true)"
+  # 1) 优先「尘-基座试用」目录（当前使用版）；显式排除备份目录，避免 sort 后备份排在前面被选中
+  p="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
+       | grep -v '/尘-基座备份/' | grep -E '/尘-基座试用/' | sort -r | head -n 1 || true)"
+  # 2) 其次：名字带 chen/尘 的模型（仍排除备份）
+  [ -n "$p" ] || p="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
+       | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
+  # 3) 最后兜底：任意 gguf（仍排除备份）
+  [ -n "$p" ] || p="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null \
+       | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
   printf '%s' "$p"
 }
 
