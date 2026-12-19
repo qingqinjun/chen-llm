@@ -72,6 +72,14 @@ new_key() {
 }
 
 TLS_DIR="$CONFIG_DIR/tls"
+ensure_tls() {
+  [ -s "$TLS_DIR/key.pem" ] && [ -s "$TLS_DIR/cert.pem" ] && return 0
+  local root="${CHEN_REPO_ROOT:-$(cat "$CONFIG_DIR/repo-root" 2>/dev/null || true)}"
+  for t in "$root/termux/ensure-tls.sh" "/storage/emulated/0/AI模型/chen-llm/termux/ensure-tls.sh" "/sdcard/AI模型/chen-llm/termux/ensure-tls.sh"; do
+    [ -f "$t" ] && bash "$t" "$TLS_DIR" >/dev/null 2>&1 && return 0
+  done
+  return 0
+}
 url_scheme() { if [ -f "$TLS_DIR/key.pem" ] && [ -f "$TLS_DIR/cert.pem" ]; then echo https; else echo http; fi; }
 ensure_url_suffix() {
   if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
@@ -132,6 +140,7 @@ case "$ACTION" in
     write_key_file "$NAME" "$KEY"
     echo "已创建/更新 API key「$NAME」："
     echo "  $KEY"
+    ensure_tls
     URL_SUFFIX_C="$(ensure_url_suffix)"; URL_SCHEME_C="$(url_scheme)"; PUBLIC_BASE_C="$(get_public_base)"
     echo "客户端配置（Cherry Studio 等）："
     if [ -n "$PUBLIC_BASE_C" ]; then
@@ -163,11 +172,13 @@ case "$ACTION" in
     echo "已清除 API key「$NAME」（重启 chen 后生效）"
     exit 0 ;;
   url)
+    ensure_tls
     SUF="$(ensure_url_suffix)"; SCHEME="$(url_scheme)"; PUB="$(get_public_base)"
     echo "URL: ${SCHEME}://127.0.0.1:${CHEN_PORT:-8080}/${SUF}   (OpenAI: /${SUF}/v1)"
     [ -n "$PUB" ] && echo "公网 URL: ${PUB%/}/${SUF}   (OpenAI: ${PUB%/}/${SUF}/v1)"
     exit 0 ;;
   url-reset)
+    ensure_tls
     NEW="$(reset_url_suffix)"; SCHEME="$(url_scheme)"
     echo "已重置 URL 后缀: $NEW"
     echo "  URL: ${SCHEME}://127.0.0.1:${CHEN_PORT:-8080}/${NEW}   (OpenAI: /${NEW}/v1)"
@@ -175,6 +186,7 @@ case "$ACTION" in
     exit 0 ;;
   status)
     PORT="${CHEN_PORT:-8080}"
+    ensure_tls
     SUF_S="$(ensure_url_suffix)"; SCHEME_S="$(url_scheme)"
     if curl -fsSk --max-time 2 -H "Authorization: Bearer $(awk 'NF>=2{print $2; exit}' "$KEYS_FILE" 2>/dev/null || true)" "${SCHEME_S}://127.0.0.1:${PORT}/${SUF_S}/health" 2>/dev/null | grep -q '"ok"'; then
       echo "llama-server: 运行中 ${SCHEME_S}://127.0.0.1:${PORT}/${SUF_S}（/health ok）"

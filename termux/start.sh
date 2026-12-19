@@ -49,6 +49,9 @@ CHEN_PORT="${CHEN_PORT:-8080}"
 
 # ---- URL 后缀（随机 8 位字母数字）与 HTTPS（与 maestro/chen.sh/Pi 扩展共用）----
 TLS_DIR="$CONFIG_DIR/tls"
+if [ ! -s "$TLS_DIR/key.pem" ] || [ ! -s "$TLS_DIR/cert.pem" ]; then
+  bash "$REPO_ROOT/termux/ensure-tls.sh" "$TLS_DIR" >/dev/null 2>&1 || true
+fi
 ensure_url_suffix() {
   if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
   CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
@@ -148,7 +151,7 @@ if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   echo "        Put a .gguf there, or run: CHEN_MODEL=/path/to/model.gguf bash start.sh" >&2
   exit 1
 fi
-echo "Model: $MODEL"
+echo "Model: $MODEL  (别名/alias: 尘)"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME_DIR/.pi/agent}"
 # Auto-install the chen-tools Pi extension (/exit, /create-key) if missing.
 if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/extensions/chen-tools.ts" ]; then

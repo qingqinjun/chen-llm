@@ -179,11 +179,8 @@ fi
 
 # ---- URL 后缀与 HTTPS 证书（与 chen.sh/maestro.sh/start.sh/Pi 扩展共用）----
 mkdir -p "$CONFIG_DIR/tls"
-if [ ! -f "$CONFIG_DIR/tls/key.pem" ] || [ ! -f "$CONFIG_DIR/tls/cert.pem" ]; then
-  if command -v openssl >/dev/null 2>&1; then
-    openssl req -x509 -newkey rsa:2048 -keyout "$CONFIG_DIR/tls/key.pem" -out "$CONFIG_DIR/tls/cert.pem" -days 3650 -nodes -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1 || true
-    chmod 600 "$CONFIG_DIR/tls/key.pem" "$CONFIG_DIR/tls/cert.pem" 2>/dev/null || true
-  fi
+if [ ! -s "$CONFIG_DIR/tls/key.pem" ] || [ ! -s "$CONFIG_DIR/tls/cert.pem" ]; then
+  bash "$REPO_ROOT/termux/ensure-tls.sh" "$CONFIG_DIR/tls" >/dev/null 2>&1 || true
 fi
 CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
   const fs=require("fs"),crypto=require("crypto"),path=require("path");

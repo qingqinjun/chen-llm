@@ -29,6 +29,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import * as zlib from "node:zlib";
 import { spawn, spawnSync } from "node:child_process";
 
 const DEFAULT_CTX = 328000;
@@ -260,6 +261,183 @@ function syncModelsContextWindow(ctxSize: number): void {
   } catch {}
 }
 
+// ---- /chat：加密会话管理（纯 Node 实现，直接解开 CSV2 加密 zip）----
+function chatSessionDir(): string {
+  const c = "/storage/emulated/0/AI工作区/会话";
+  const c2 = "/sdcard/AI工作区/会话";
+  try { if (fs.existsSync(c)) return c; } catch {}
+  return c2;
+}
+function chatTopicOf(fn: string): string {
+  const base = fn.toLowerCase().endsWith(".zip") ? fn.slice(0, -4) : fn;
+  const m = base.match(/^\d{8}_(.+)$/);
+  return m ? m[1] : base;
+}
+function chatArchivePath(name: string): string {
+  const dir = chatSessionDir();
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
+  // 精确匹配 完整文件名 / 去 zip / 主题名
+  for (const fn of entries) {
+    const base = fn.slice(0, -4);
+    const topic = chatTopicOf(fn);
+    if (name === fn || name === base || name === topic) return path.join(dir, fn);
+  }
+  for (const fn of entries) {
+    if (fn.includes(name) || chatTopicOf(fn).includes(name)) return path.join(dir, fn);
+  }
+  return "";
+}
+// 直接在 Node 里解开 CSV2/CSV1/普通 zip（不依赖 Termux 是否装了 Python 的 cryptography/pyzipper）
+function readZipEntries(buf: Buffer): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  // 先找中央目录（EOCD）
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0 && i >= buf.length - 22 - 65535; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("不是有效的 zip");
+  const count = buf.readUInt16LE(eocd + 10);
+  let cdOff = buf.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(cdOff) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(cdOff + 10);
+    const compSize = buf.readUInt32LE(cdOff + 20);
+    const nameLen = buf.readUInt16LE(cdOff + 28);
+    const extraLen = buf.readUInt16LE(cdOff + 30);
+    const commentLen = buf.readUInt16LE(cdOff + 32);
+    const localOff = buf.readUInt32LE(cdOff + 42);
+    const name = buf.subarray(cdOff + 46, cdOff + 46 + nameLen).toString("utf8");
+    // 本地头
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    let data: Buffer;
+    if (method === 0) data = comp;
+    else if (method === 8) data = zlib.inflateRawSync(comp);
+    else throw new Error("unsupported zip method " + method);
+    out.set(name, data);
+    cdOff += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+type ChatMsg = { role: string; content: string };
+function unzipMessages(zipData: Buffer): { messages: ChatMsg[]; meta: any } {
+  const entries = readZipEntries(zipData);
+  const messages: ChatMsg[] = [];
+  const mraw = entries.get("messages.jsonl");
+  if (mraw) {
+    for (const line of mraw.toString("utf8").split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      try { messages.push(JSON.parse(t)); } catch {}
+    }
+  }
+  let meta: any = {};
+  const met = entries.get("meta.json");
+  if (met) { try { meta = JSON.parse(met.toString("utf8")); } catch {} }
+  return { messages, meta };
+}
+function decryptChatArchive(blob: Buffer, password: string): { messages: ChatMsg[]; meta: any } {
+  const MAGIC = Buffer.from("CSV2");
+  const MAGIC_V1 = Buffer.from("CSV1");
+  const AAD = Buffer.from("chen-session-archive");
+  const USER_SALT_LEN = 16, SALT_LEN = 16, NONCE_LEN = 12;
+  const derive = (userSalt: Buffer, salt: Buffer) =>
+    crypto.scryptSync(Buffer.from(password, "utf8"), Buffer.concat([userSalt, salt]), 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  if (blob.subarray(0, 4).equals(MAGIC)) {
+    if (blob.length < 4 + USER_SALT_LEN + SALT_LEN + NONCE_LEN + 16) throw new Error("存档不完整");
+    let off = 4;
+    const userSalt = blob.subarray(off, off + USER_SALT_LEN); off += USER_SALT_LEN;
+    const salt = blob.subarray(off, off + SALT_LEN); off += SALT_LEN;
+    const nonce = blob.subarray(off, off + NONCE_LEN); off += NONCE_LEN;
+    const ct = blob.subarray(off);
+    const key = derive(userSalt, salt);
+    const d = crypto.createDecipheriv("aes-256-gcm", key, nonce);
+    d.setAAD(AAD);
+    d.setAuthTag(ct.subarray(ct.length - 16));
+    const pt = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+    return unzipMessages(pt);
+  }
+  if (blob.subarray(0, 4).equals(MAGIC_V1)) {
+    let userSalt: Buffer;
+    const usf = path.join(chenConfigDir(), "chat", "user_salt.bin");
+    if (!fs.existsSync(usf)) throw new Error("旧格式存档需要 user_salt.bin");
+    userSalt = fs.readFileSync(usf);
+    let off = 4;
+    const salt = blob.subarray(off, off + SALT_LEN); off += SALT_LEN;
+    const nonce = blob.subarray(off, off + NONCE_LEN); off += NONCE_LEN;
+    const ct = blob.subarray(off);
+    const key = derive(userSalt, salt);
+    const d = crypto.createDecipheriv("aes-256-gcm", key, nonce);
+    d.setAAD(AAD);
+    d.setAuthTag(ct.subarray(ct.length - 16));
+    const pt = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+    return unzipMessages(pt);
+  }
+  // 普通 zip（初始无密码）
+  return unzipMessages(blob);
+}
+
+function listChatConversations(): Array<{ file: string; topic: string; size: number; mtime: Date }> {
+  const dir = chatSessionDir();
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
+  const out = entries.map((fn) => {
+    const p = path.join(dir, fn);
+    let st: fs.Stats;
+    try { st = fs.statSync(p); } catch { st = null as any; }
+    return { file: fn, topic: chatTopicOf(fn), size: st ? st.size : 0, mtime: st ? st.mtime : new Date(0) };
+  });
+  out.sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
+  return out;
+}
+
+function chatSafeName(s: string, limit = 80): string {
+  let out = "";
+  for (const c of String(s || "").trim()) {
+    out += /[A-Za-z0-9\u4e00-\u9fff\-_. ]/.test(c) ? c : "_";
+  }
+  out = out.replace(/^[ .]+|[ .]+$/g, "").slice(0, limit).replace(/[ .]+$/g, "").replace(/^[ .]+/g, "");
+  return out || "未命名";
+}
+function chatRenameConversation(oldName: string, newName: string): { ok: boolean; message: string } {
+  const dir = chatSessionDir();
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
+  const newSafe = chatSafeName(newName);
+  if (!newSafe) return { ok: false, message: "新名字为空" };
+  let src = "";
+  for (const fn of entries) {
+    const base = fn.slice(0, -4);
+    if (oldName === fn || oldName === base || oldName === chatTopicOf(fn)) { src = fn; break; }
+  }
+  if (!src) for (const fn of entries) { if (fn.includes(oldName) || chatTopicOf(fn).includes(oldName)) { src = fn; break; } }
+  if (!src) return { ok: false, message: `找不到对话：${oldName}` };
+  const prefix = src.includes("_") ? src.split("_")[0] : (() => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`; })();
+  const dst = `${prefix}_${newSafe}.zip`;
+  if (dst === src) return { ok: true, message: `对话名未变：${newSafe}` };
+  const dstPath = path.join(dir, dst);
+  if (fs.existsSync(dstPath)) return { ok: false, message: `目标已存在：${dst}` };
+  try { fs.renameSync(path.join(dir, src), dstPath); } catch (e: any) { return { ok: false, message: `改名失败：${e?.message || e}` }; }
+  return { ok: true, message: `已把「${oldName}」改名为「${newSafe}」` };
+}
+function chatDeleteConversation(name: string): { ok: boolean; message: string } {
+  const dir = chatSessionDir();
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
+  let target = "";
+  for (const fn of entries) {
+    const base = fn.slice(0, -4);
+    if (name === fn || name === base || name === chatTopicOf(fn)) { target = fn; break; }
+  }
+  if (!target) for (const fn of entries) { if (fn.includes(name) || chatTopicOf(fn).includes(name)) { target = fn; break; } }
+  if (!target) return { ok: false, message: `找不到对话：${name}` };
+  try { fs.unlinkSync(path.join(dir, target)); } catch (e: any) { return { ok: false, message: `删除失败：${e?.message || e}` }; }
+  return { ok: true, message: `已清掉对话「${chatTopicOf(target)}」` };
+}
+
 // Hidden key input (TUI only). The typed characters are never echoed or stored
 // in the session; only the final value is returned.
 async function askSecret(ctx: any, title: string): Promise<string | undefined> {
@@ -397,8 +575,8 @@ export default function (pi: any) {
     },
   });
 
-  pi.registerCommand("new", {
-    description: "开始新会话（清空聊天记录）",
+  pi.registerCommand("chen-new", {
+    description: "开始新会话（清空聊天记录；内置 /new 也可用）",
     handler: async (_args: string, ctx: any) => {
       await ctx.newSession({});
       ctx.ui.notify("已开始新会话。", "info");
@@ -545,6 +723,183 @@ export default function (pi: any) {
       const bare = kept.map((l) => l.split(/\s+/)[1] || "").filter(Boolean).join("\n") + (kept.length ? "\n" : "");
       writePrivate(cfg("api-keys.bare.txt"), bare);
       ctx.ui.notify(`已清除 API key「${name}」。正在运行的 llama-server 需重启（/exit 后重新 chen）才生效。`, "info");
+    },
+  });
+
+  // ---- /chat：加密会话（zip）管理 ----
+  //   /chat                          隐藏输入密码，列出全部对话（完整名字）
+  //   /chat <密码>                   同上（密码参数形式；执行后从编辑器历史移除）
+  //   /chat <旧名> <新名>            隐藏输入密码后改名
+  //   /chat <密码> <旧名> <新名>      改名
+  //   /chat kill <名字>              隐藏输入密码后删除
+  //   /chat <密码> kill <名字>        删除
+  //   /chat <名字>                   隐藏输入密码后恢复（解密并放进会话）
+  //   /chat <密码> <名字>             恢复
+  pi.registerCommand("chat", {
+    description: "加密对话管理：/chat 列对话（隐藏输入密码）；/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复",
+    handler: async (args: string, ctx: any) => {
+      // 命令本身不写入会话文件（不进入 LLM 上下文）；若编辑器暴露 history 则清理含密码的条目
+      try {
+        const ed: any = (ctx as any).editor;
+        if (ed && Array.isArray(ed.history)) {
+          for (let i = ed.history.length - 1; i >= 0; i--) {
+            if (/^\/chat\s+\S/.test(String(ed.history[i]))) ed.history.splice(i, 1);
+          }
+        }
+        ctx.ui?.setEditorText?.("");
+      } catch {}
+
+      const raw = args.trim();
+      const parts = raw ? raw.split(/\s+/) : [];
+      // 判断输入是否带“密码”形式：第一词是密码。为安全起见：
+      // 1) 若 parts 为空 → 隐藏输入密码
+      // 2) 若 parts.length>=2 且 parts[0] 不像操作（不是 "kill"） → 第一词当密码
+      // 3) 若 parts.length===1 → 视为「恢复该对话」并隐藏输入密码
+      // 4) 若 parts[0] === "kill" → 隐藏输入密码后删除 parts[1]
+      // 5) 若 parts.length===2 且第二个不是 kill → 可能是「<旧名> <新名>」改名（隐藏输入密码）
+      let password = "";
+      let op = "";
+      let target = "";
+      let target2 = "";
+      if (!parts.length) {
+        const v = await askSecret(ctx, "密码（不回显）:");
+        if (v === undefined) return;
+        password = String(v).trim();
+      } else if (parts[0] === "kill") {
+        const v = await askSecret(ctx, "密码（不回显）:");
+        if (v === undefined) return;
+        password = String(v).trim();
+        op = "kill"; target = parts.slice(1).join(" ");
+      } else if (parts.length === 1) {
+        const v = await askSecret(ctx, "密码（不回显）:");
+        if (v === undefined) return;
+        password = String(v).trim();
+        op = "restore"; target = parts[0];
+      } else if (parts.length === 2 && parts[1] !== "kill") {
+        // 两种可能：<密码> <名字> 恢复，或 <旧名> <新名> 改名。
+        // 用现有对话名判断：若 parts[0] 是已存在对话名 → 改名（隐藏输入密码）；否则当作密码。
+        const convs0 = listChatConversations();
+        const isName0 = convs0.some((c) => c.topic === parts[0] || c.file === parts[0]);
+        if (isName0) {
+          const v = await askSecret(ctx, "密码（不回显）:");
+          if (v === undefined) return;
+          password = String(v).trim();
+          op = "rename"; target = parts[0]; target2 = parts[1];
+        } else {
+          password = parts[0]; op = "restore"; target = parts[1];
+        }
+      } else if (parts.length >= 3 && parts[1] === "kill") {
+        password = parts[0]; op = "kill"; target = parts.slice(2).join(" ");
+      } else if (parts.length >= 3) {
+        password = parts[0]; op = "rename"; target = parts[1]; target2 = parts.slice(2).join(" ");
+      } else {
+        // parts.length===2 && parts[1]==="kill"? 视为 kill with password
+        ctx.ui.notify("用法：/chat 列对话；/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复（密码隐藏输入）", "info");
+        return;
+      }
+      if (!password) {
+        ctx.ui.notify("需要密码（隐藏输入）", "error");
+        return;
+      }
+      const convs = listChatConversations();
+      if (!op) {
+        if (!convs.length) {
+          ctx.ui.notify(`会话目录为空：${chatSessionDir()}`, "info");
+          return;
+        }
+        // 用密码真正解开每个 zip：验证密码并列出可解开的对话
+        const okList: string[] = [];
+        const badList: string[] = [];
+        for (const c of convs) {
+          try {
+            const blob = fs.readFileSync(path.join(chatSessionDir(), c.file));
+            decryptChatArchive(blob, password);
+            okList.push(c.topic);
+          } catch {
+            badList.push(c.topic);
+          }
+        }
+        if (okList.length === 0) {
+          ctx.ui.notify("密码错误或存档损坏：没有任何对话能用该密码解开。", "error");
+          return;
+        }
+        const lines = ["对话列表（完整名字）："];
+        okList.forEach((t, i) => {
+          const c = convs.find((x) => x.topic === t)!;
+          lines.push(`  ${i + 1}. ${t}    (${c.file}, ${(c.size / 1024).toFixed(1)}KB)`);
+        });
+        if (badList.length) lines.push("", `无法用该密码解开：${badList.join("、")}`);
+        lines.push("");
+        lines.push("用法：/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复");
+        ctx.ui.notify(lines.join("\n"), "info");
+        return;
+      }
+      if (op === "kill") {
+        if (!target) { ctx.ui.notify("用法：/chat kill <名字>", "info"); return; }
+        const r = chatDeleteConversation(target);
+        ctx.ui.notify(r.message, r.ok ? "info" : "error");
+        return;
+      }
+      if (op === "rename") {
+        if (!target2) { ctx.ui.notify("用法：/chat <旧名> <新名>", "info"); return; }
+        const r = chatRenameConversation(target, target2);
+        ctx.ui.notify(r.message, r.ok ? "info" : "error");
+        return;
+      }
+      // restore: 解密并恢复对话到会话
+      const arch = chatArchivePath(target);
+      if (!arch) {
+        ctx.ui.notify(`找不到对话：${target}\n现有：${convs.map((c) => c.topic).join("、") || "（空）"}`, "error");
+        return;
+      }
+      try {
+        const blob = fs.readFileSync(arch);
+        let dec: { messages: ChatMsg[]; meta: any };
+        try { dec = decryptChatArchive(blob, password); } catch { ctx.ui.notify("密码错误或存档损坏", "error"); return; }
+        const msgs = Array.isArray(dec.messages) ? dec.messages : [];
+        if (!msgs.length) { ctx.ui.notify(`对话「${target}」为空`, "info"); return; }
+        const lines = [`已恢复对话「${target}」（${msgs.length} 条）：`, ""];
+        for (const m of msgs.slice(-200)) {
+          const role = m.role === "user" ? "你" : m.role === "assistant" ? "尘" : String(m.role || "?");
+          const text = String(m.content ?? "").replace(/\n/g, " ").slice(0, 200);
+          lines.push(`[${role}] ${text}`);
+        }
+        ctx.ui.notify(lines.join("\n"), "info");
+        try {
+          const now = Date.now();
+          await ctx.newSession({
+            withSession: async (newCtx: any) => {
+              const sm = newCtx?.sessionManager;
+              if (!sm?.appendMessage) return;
+              for (let i = 0; i < msgs.length; i++) {
+                const m = msgs[i];
+                const content = [{ type: "text", text: String(m.content ?? "") }];
+                let entry: any;
+                if (m.role === "assistant") {
+                  entry = {
+                    role: "assistant",
+                    content,
+                    api: "openai-completions",
+                    provider: "chen",
+                    model: "尘",
+                    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                    stopReason: "stop",
+                    timestamp: now + i,
+                  };
+                } else {
+                  entry = { role: "user", content, timestamp: now + i };
+                }
+                try { sm.appendMessage(entry); } catch {}
+              }
+            },
+          });
+        } catch (e: any) {
+          ctx.ui.notify(`写入会话失败：${e?.message || e}`, "warning");
+        }
+        return;
+      } catch (e: any) {
+        ctx.ui.notify(`恢复失败：${e?.message || e}`, "error");
+      }
     },
   });
 
@@ -696,8 +1051,8 @@ export default function (pi: any) {
     },
   });
 
-  pi.registerCommand("model", {
-    description: "切换模型：本地 尘 或已添加的云端模型",
+  pi.registerCommand("chen-model", {
+    description: "切换模型：本地 尘 或已添加的云端模型（/model 内置为模型选择器）",
     handler: async (_args: string, ctx: any) => {
       const list = cloudModels();
       const options = ["本地 尘 (llama-server)"];
