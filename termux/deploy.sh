@@ -331,7 +331,7 @@ fi
 
 echo
 echo "Done."
-DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 if [ -f "$DEFAULT_MODEL_CHECK" ]; then
   echo "  Model GGUF: $DEFAULT_MODEL_CHECK"
 elif [ -d "$MODEL_DIR" ] && find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then

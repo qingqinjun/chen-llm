@@ -38,7 +38,7 @@ else
 fi
 
 # ---- 公有启动路径配置（改模型/入口路径只需改这里）--------------------------
-DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 CHEN_CODE_LAUNCHER="${CHEN_CODE_LAUNCHER:-/storage/emulated/0/AI模型/06_模型/尘-基座试用/chen-code.sh}"
 
 # chen code 子命令：直接交给公有 chen-code.sh（proot 和 Termux 共用）

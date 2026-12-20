@@ -40,7 +40,7 @@ else
   REPO_DIR="$HOME/chen-llm"
 fi
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
-DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 NO_START="${CHEN_NO_START:-0}"
 CHAT_SALT="${CHEN_CHAT_SALT:-}"
 

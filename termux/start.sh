@@ -127,7 +127,7 @@ sync_pi_context() {
 }
 
 # ---- locate the model GGUF -------------------------------------------------
-DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 MODEL=""
 if [ -n "${1:-}" ]; then
   MODEL="$1"
@@ -136,15 +136,13 @@ elif [ -n "${CHEN_MODEL:-}" ]; then
 elif [ -f "$DEFAULT_MODEL" ]; then
   MODEL="$DEFAULT_MODEL"
 elif [ -d "$MODEL_DIR" ]; then
-  # 纯 bash globstar 递归查找，避免 Termux 下 find -iname 不可用/差异
+  # 优先直接放在 AI模型 根目录的 GGUF；没有再递归子目录（纯 bash，避免 Termux find 差异）
   shopt -s nullglob globstar 2>/dev/null || true
-  _cands=("$MODEL_DIR"/**/*.gguf)
+  _cands=("$MODEL_DIR"/*.gguf)
+  if [ "${#_cands[@]}" -eq 0 ]; then _cands=("$MODEL_DIR"/**/*.gguf); fi
   for _f in "${_cands[@]+"${_cands[@]}"}"; do
     case "$_f" in */尘-基座备份/*) continue ;; esac
-    case "$_f" in
-      */尘-基座试用/*) MODEL="$_f"; break ;;
-    esac
-    if [ -z "$MODEL" ]; then MODEL="$_f"; fi
+    MODEL="$_f"; break
   done
 fi
 if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
