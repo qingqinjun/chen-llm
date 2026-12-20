@@ -20,6 +20,7 @@
 #   CHEN_LLAMA_SERVER=/path/to/llama-server   override binary
 #   CHEN_KEEP_SERVER=1                  do not stop llama-server when Pi exits
 #   CHEN_THINKING=off|low|high|max      startup thinking level for Pi (default: off)
+#   CHEN_SESSION_DIR=/storage/emulated/0/AI工作区/会话  Pi session storage (shared folder)
 #   CHEN_REQUIRE_AUTH=1                 require an API key (default 1; set 0 to disable)
 #
 # NOTE: this script has NOT been run inside a real Termux phone in this
@@ -152,6 +153,16 @@ if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
 fi
 echo "Model: $MODEL  (别名/alias: 尘)"
 AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME_DIR/.pi/agent}"
+# 会话存档统一放共享目录；旧的私有 sessions/ 里的记录首次启动时自动复制过去。
+SESSION_DIR="${CHEN_SESSION_DIR:-/storage/emulated/0/AI工作区/会话}"
+mkdir -p "$SESSION_DIR" 2>/dev/null || true
+if [ -d "$AGENT_DIR/sessions" ] && [ -w "$SESSION_DIR" ]; then
+  shopt -s nullglob globstar 2>/dev/null || true
+  for _sf in "$AGENT_DIR/sessions"/**/*.jsonl; do
+    _base="${_sf##*/}"
+    if [ ! -e "$SESSION_DIR/$_base" ]; then cp -f "$_sf" "$SESSION_DIR/$_base" 2>/dev/null || true; fi
+  done
+fi
 # Auto-install the chen-tools Pi extension (/exit, /create-key) if missing.
 if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/extensions/chen-tools.ts" ]; then
   mkdir -p "$AGENT_DIR/extensions"
@@ -353,7 +364,7 @@ while true; do
   echo "Starting Pi with provider 'chen', model '尘', thinking '${THINKING}' ..."
   # Not 'exec': the EXIT trap should stop the background llama-server we started.
   set +e
-  pi --provider chen --model "尘" --thinking "$THINKING" "$@"
+  pi --provider chen --model "尘" --thinking "$THINKING" --session-dir "$SESSION_DIR" "$@"
   pi_rc=$?
   set -e
 
@@ -384,10 +395,14 @@ while true; do
         fi
         # Resume the SAME session file (chat history preserved)
         SESSION_FILE="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(d.resumeSession)console.log(d.resumeSession)}catch(e){}' "$STATE_FILE" 2>/dev/null || true)"
+        # 旧 state.json 可能记录的是私有 sessions 路径；共享目录里有同名文件就用共享路径
+        if [ -n "$SESSION_FILE" ] && [ ! -f "$SESSION_FILE" ] && [ -f "$SESSION_DIR/${SESSION_FILE##*/}" ]; then
+          SESSION_FILE="$SESSION_DIR/${SESSION_FILE##*/}"
+        fi
         if [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ]; then
           echo "[chen] 重新进入 Pi（恢复会话）..."
           set +e
-          pi --provider chen --model "尘" --thinking "$THINKING" --session "$SESSION_FILE"
+          pi --provider chen --model "尘" --thinking "$THINKING" --session-dir "$SESSION_DIR" --session "$SESSION_FILE"
           pi_rc=$?
           set -e
           continue
