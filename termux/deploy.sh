@@ -42,6 +42,11 @@ if [ -z "${PREFIX:-}" ] || [[ "${PREFIX}" != *com.termux* ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 启动代码统一放公有文件夹；$PREFIX/bin/chen 只装转发入口，方便在手机上直接改启动路径。
+PUBLIC_REPO="${CHEN_PUBLIC_REPO:-/storage/emulated/0/AI模型/chen-llm}"
+RUNTIME_REPO="$PUBLIC_REPO"
+if [ ! -f "$RUNTIME_REPO/termux/chen.sh" ]; then RUNTIME_REPO="$REPO_ROOT"; fi
+CHEN_CODE_LAUNCHER="${CHEN_CODE_LAUNCHER:-/storage/emulated/0/AI模型/06_模型/尘-基座试用/chen-code.sh}"
 # When re-running on an existing clone, pull the latest. Skip if offline/disabled.
 if [ "${CHEN_NO_PULL:-0}" != "1" ] && [ -d "$REPO_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
   ( cd "$REPO_ROOT" && git pull --quiet --ff-only ) || echo "[warn] git pull failed; continuing with local version"
@@ -152,10 +157,8 @@ mkdir -p "$CONFIG_DIR"
 printf '%s\n' "$LLAMA_BIN" > "$CONFIG_DIR/llama-server-path"
 printf '%s\n' "$CHEN_PORT" > "$CONFIG_DIR/port"
 printf '%s\n' "$AGENT_DIR" > "$CONFIG_DIR/pi-agent-dir"
-if [ -f "$REPO_ROOT/termux/maestro.sh" ]; then
-  cp -f "$REPO_ROOT/termux/maestro.sh" "$CONFIG_DIR/maestro.sh"
-  chmod +x "$CONFIG_DIR/maestro.sh" 2>/dev/null || true
-fi
+# 启动代码统一在公有文件夹；清理旧版复制到私有目录的 maestro.sh 副本
+rm -f "$CONFIG_DIR/maestro.sh" 2>/dev/null || true
 
 # ---- 4. Pi models.json -----------------------------------------------------
 echo "==> [4/4] Writing Pi models.json (provider 'chen', model '尘')"
@@ -262,12 +265,28 @@ NODE
 # ---- install the `chen` shortcut command + Pi extension + settings --------
 mkdir -p "$PREFIX/bin"
 CHEN_LAUNCHER="$PREFIX/bin/chen"
-# The launcher must only use Termux binaries; the shebang has to point at the
-# Termux bash (deploy.sh's own shebang is for a different layout on some ROMs).
-sed "1s|^#!.*|#!$PREFIX/bin/bash|" "$REPO_ROOT/termux/chen.sh" > "$CHEN_LAUNCHER"
+TERMUX_BASH="$PREFIX/bin/bash"
+# 旧的 $PREFIX/bin/chen 是完整脚本私有副本；现在改成两行转发入口，
+# 真正启动代码在公有文件夹 $RUNTIME_REPO/termux/chen.sh。
+cat > "$CHEN_LAUNCHER" <<EOF
+#!$TERMUX_BASH
+# 启动代码已移到公有文件夹（方便直接修改启动路径）：
+#   $RUNTIME_REPO/termux/chen.sh
+exec "$TERMUX_BASH" "$RUNTIME_REPO/termux/chen.sh" "\$@"
+EOF
 chmod +x "$CHEN_LAUNCHER"
-printf '%s\n' "$REPO_ROOT" > "$CONFIG_DIR/repo-root"
-echo "    Shortcut installed: $CHEN_LAUNCHER (type 'chen' to start)"
+# chen code 同样只留转发入口，指向公有 chen-code.sh
+CHEN_CODE_BIN="$PREFIX/bin/chen-code"
+cat > "$CHEN_CODE_BIN" <<EOF
+#!$TERMUX_BASH
+# 启动代码已移到公有文件夹（方便直接修改启动路径）：
+#   $CHEN_CODE_LAUNCHER
+exec "$TERMUX_BASH" "$CHEN_CODE_LAUNCHER" "\$@"
+EOF
+chmod +x "$CHEN_CODE_BIN"
+printf '%s\n' "$RUNTIME_REPO" > "$CONFIG_DIR/repo-root"
+echo "    Shortcut installed: $CHEN_LAUNCHER -> $RUNTIME_REPO/termux/chen.sh (公有启动代码)"
+echo "    chen code shortcut: $CHEN_CODE_BIN -> $CHEN_CODE_LAUNCHER"
 
 # Pi extension: /exit and /create-key
 mkdir -p "$AGENT_DIR/extensions"
@@ -312,14 +331,17 @@ fi
 
 echo
 echo "Done."
-if [ -d "$MODEL_DIR" ] && find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then
+DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+if [ -f "$DEFAULT_MODEL_CHECK" ]; then
+  echo "  Model GGUF: $DEFAULT_MODEL_CHECK"
+elif [ -d "$MODEL_DIR" ] && find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then
   echo "  Model GGUF: found under $MODEL_DIR"
 else
   echo "  Model GGUF: NOT found yet —— 把 GGUF（如 chen-Q4_K_M.gguf）放到："
-  echo "              $MODEL_DIR/"
-  echo "              （也可放任意子目录；之后用 chen 启动）"
+  echo "              $DEFAULT_MODEL_CHECK"
+  echo "              （或 $MODEL_DIR/ 下任意子目录；之后用 chen 启动）"
 fi
-echo "  Start:      type 'chen'  (or bash \"$REPO_ROOT/termux/start.sh\")"
+echo "  Runtime:    $RUNTIME_REPO/termux/chen.sh (公有启动代码，改路径改这里)"
 echo "  Pi:         Pi 1.10.0 includes built-in MCP support — no extra extension is required."
 echo "              Add servers with 'pi mcp add ...' or ~/.pi/agent/mcp.json; see docs/mcp.md."
 echo "  Notes:      models.json uses contextWindow=${CHEN_PI_CONTEXT}, maxTokens=${CHEN_PI_MAX_TOKENS};"

@@ -18,7 +18,8 @@
 #   chen --help
 #
 # Any other arguments are passed to `pi` after `--provider chen --model 尘`.
-# Installed as $PREFIX/bin/chen by termux/deploy.sh (do not edit that copy).
+# 公有启动代码: /storage/emulated/0/AI模型/chen-llm/termux/chen.sh
+# 安装后的 $PREFIX/bin/chen 只是两行转发入口，改路径直接改这个公有文件。
 # ============================================================================
 set -euo pipefail
 
@@ -34,6 +35,20 @@ elif [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "-" ] && [ -f "${B
   REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 else
   REPO_ROOT="${PWD:-/}"
+fi
+
+# ---- 公有启动路径配置（改模型/入口路径只需改这里）--------------------------
+DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
+CHEN_CODE_LAUNCHER="${CHEN_CODE_LAUNCHER:-/storage/emulated/0/AI模型/06_模型/尘-基座试用/chen-code.sh}"
+
+# chen code 子命令：直接交给公有 chen-code.sh（proot 和 Termux 共用）
+if [ "${1:-}" = "code" ]; then
+  shift
+  if [ ! -f "$CHEN_CODE_LAUNCHER" ]; then
+    echo "[chen] 找不到 chen code 启动脚本: $CHEN_CODE_LAUNCHER" >&2
+    exit 1
+  fi
+  exec bash "$CHEN_CODE_LAUNCHER" "$@"
 fi
 
 # ---- option parsing ---------------------------------------------------------
@@ -218,5 +233,10 @@ fi
 if [ -n "${CHEN_THINKING:-}" ]; then
   export CHEN_THINKING
 fi
+# 默认模型路径：可用 --model 或 CHEN_MODEL 覆盖
+export CHEN_MODEL="${CHEN_MODEL:-$DEFAULT_MODEL}"
+if [ -n "${CHEN_CTX:-}" ]; then export CHEN_CTX; fi
+if [ -n "${CHEN_PORT:-}" ]; then export CHEN_PORT; fi
+if [ -n "${CHEN_KEEP_SERVER:-}" ]; then export CHEN_KEEP_SERVER; fi
 # Run start.sh; it starts the server, prints the banner, and execs pi.
 exec bash "$REPO_ROOT/termux/start.sh" -- "${PI_EXTRA[@]+"${PI_EXTRA[@]}"}"

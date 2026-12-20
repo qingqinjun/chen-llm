@@ -31,8 +31,16 @@ if [ -z "${PREFIX:-}" ] || [[ "${PREFIX}" != *com.termux* ]]; then
 fi
 
 REPO_URL="${CHEN_REPO_URL:-https://github.com/qingqinjun/chen-llm.git}"
-REPO_DIR="${CHEN_REPO_DIR:-$HOME/chen-llm}"
+PUBLIC_REPO_DEFAULT="/storage/emulated/0/AI模型/chen-llm"
+if [ -n "${CHEN_REPO_DIR:-}" ]; then
+  REPO_DIR="$CHEN_REPO_DIR"
+elif [ -f "$PUBLIC_REPO_DEFAULT/termux/deploy.sh" ]; then
+  REPO_DIR="$PUBLIC_REPO_DEFAULT"
+else
+  REPO_DIR="$HOME/chen-llm"
+fi
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
+DEFAULT_MODEL_CHECK="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 NO_START="${CHEN_NO_START:-0}"
 CHAT_SALT="${CHEN_CHAT_SALT:-}"
 
@@ -44,11 +52,17 @@ if ! command -v curl >/dev/null 2>&1; then
   pkg install -y curl
 fi
 
-echo "==[1/5] git pull 抓取更新 -> $REPO_DIR"
+echo "==[1/5] 使用仓库 -> $REPO_DIR"
 if [ -d "$REPO_DIR/.git" ]; then
-  echo "    已存在，抓取最新"
-  git -C "$REPO_DIR" fetch --depth 1 origin main || echo "    拉取最新失败（可能离线），使用本地版本"
-  git -C "$REPO_DIR" reset --hard origin/main || git -C "$REPO_DIR" pull --ff-only || true
+  if [ "$REPO_DIR" = "$PUBLIC_REPO_DEFAULT" ]; then
+    echo "    使用公有仓库（保留本地启动路径修改，不自动 git reset）"
+  else
+    echo "    已存在，抓取最新"
+    git -C "$REPO_DIR" fetch --depth 1 origin main || echo "    拉取最新失败（可能离线），使用本地版本"
+    git -C "$REPO_DIR" reset --hard origin/main || git -C "$REPO_DIR" pull --ff-only || true
+  fi
+elif [ -d "$REPO_DIR" ]; then
+  echo "    使用现有目录（非 git 仓库）: $REPO_DIR"
 else
   mkdir -p "$(dirname "$REPO_DIR")"
   git clone --depth 1 "$REPO_URL" "$REPO_DIR"
@@ -69,10 +83,12 @@ fi
 if [ -w "$MODEL_DIR" ] 2>/dev/null; then
   echo "    模型目录已就绪: $MODEL_DIR"
   # Friendly reminder: if no GGUF is there yet, show exactly where to drop it.
-  if ! find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then
+  if [ ! -f "$DEFAULT_MODEL_CHECK" ] && ! find "$MODEL_DIR" -maxdepth 3 -type f -iname '*.gguf' 2>/dev/null | grep -q .; then
     echo "    还没有找到 GGUF 模型文件。请下载「尘」的 GGUF（如 chen-Q4_K_M.gguf）放到："
     echo "      $MODEL_DIR/"
     echo "    也可以放任意子目录；模型文件较大、不随仓库下载。"
+  else
+    [ -f "$DEFAULT_MODEL_CHECK" ] && echo "    默认模型: $DEFAULT_MODEL_CHECK"
   fi
 else
   echo "    目录暂不可写: $MODEL_DIR（缺少存储权限，或共享存储不可用）"

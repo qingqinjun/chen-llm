@@ -31,20 +31,22 @@ mkdir -p "$CONFIG_DIR"
 
 CHEN_PORT="${CHEN_PORT:-$(cat "$CONFIG_DIR/port" 2>/dev/null || echo 8080)}"
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
+DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 
 find_model() {
   if [ -n "${CHEN_MODEL:-}" ] && [ -f "$CHEN_MODEL" ]; then printf '%s' "$CHEN_MODEL"; return 0; fi
   if [ -n "${1:-}" ] && [ -f "$1" ]; then printf '%s' "$1"; return 0; fi
-  local p
-  # 1) 优先「尘-基座试用」目录（当前使用版）；显式排除备份目录，避免 sort 后备份排在前面被选中
-  p="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
-       | grep -v '/尘-基座备份/' | grep -E '/尘-基座试用/' | sort -r | head -n 1 || true)"
-  # 2) 其次：名字带 chen/尘 的模型（仍排除备份）
-  [ -n "$p" ] || p="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
-       | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
-  # 3) 最后兜底：任意 gguf（仍排除备份）
-  [ -n "$p" ] || p="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null \
-       | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
+  if [ -f "$DEFAULT_MODEL" ]; then printf '%s' "$DEFAULT_MODEL"; return 0; fi
+  local p=""
+  # 纯 bash globstar 递归查找，避免 Termux 下 find -iname 不可用/差异
+  shopt -s nullglob globstar 2>/dev/null || true
+  local -a _cands=("$MODEL_DIR"/**/*.gguf)
+  local _f
+  for _f in "${_cands[@]+"${_cands[@]}"}"; do
+    case "$_f" in */尘-基座备份/*) continue ;; esac
+    case "$_f" in */尘-基座试用/*) p="$_f"; break ;; esac
+    if [ -z "$p" ]; then p="$_f"; fi
+  done
   printf '%s' "$p"
 }
 

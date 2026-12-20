@@ -127,26 +127,29 @@ sync_pi_context() {
 }
 
 # ---- locate the model GGUF -------------------------------------------------
+DEFAULT_MODEL="${CHEN_DEFAULT_MODEL:-/storage/emulated/0/AI模型/06_模型/尘-v2/尘-v2-EQ轻代码写作-Q4_K_M.gguf}"
 MODEL=""
 if [ -n "${1:-}" ]; then
   MODEL="$1"
 elif [ -n "${CHEN_MODEL:-}" ]; then
   MODEL="$CHEN_MODEL"
+elif [ -f "$DEFAULT_MODEL" ]; then
+  MODEL="$DEFAULT_MODEL"
 elif [ -d "$MODEL_DIR" ]; then
-  # 优先「尘-基座试用」目录；显式排除「尘-基座备份」，避免 sort 后备份排在前面被选中。
-  MODEL="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
-      | grep -v '/尘-基座备份/' | grep -E '/尘-基座试用/' | sort -r | head -n 1 || true)"
-  if [ -z "$MODEL" ]; then
-    MODEL="$(find "$MODEL_DIR" -type f \( -iname '*chen*.gguf' -o -iname '*尘*.gguf' \) 2>/dev/null \
-      | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
-  fi
-  if [ -z "$MODEL" ]; then
-    MODEL="$(find "$MODEL_DIR" -type f -iname '*.gguf' 2>/dev/null \
-      | grep -v '/尘-基座备份/' | sort -r | head -n 1 || true)"
-  fi
+  # 纯 bash globstar 递归查找，避免 Termux 下 find -iname 不可用/差异
+  shopt -s nullglob globstar 2>/dev/null || true
+  _cands=("$MODEL_DIR"/**/*.gguf)
+  for _f in "${_cands[@]+"${_cands[@]}"}"; do
+    case "$_f" in */尘-基座备份/*) continue ;; esac
+    case "$_f" in
+      */尘-基座试用/*) MODEL="$_f"; break ;;
+    esac
+    if [ -z "$MODEL" ]; then MODEL="$_f"; fi
+  done
 fi
 if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   echo "[ERROR] No GGUF file found." >&2
+  echo "        Default model: $DEFAULT_MODEL" >&2
   echo "        Looked in: $MODEL_DIR" >&2
   echo "        Put a .gguf there, or run: CHEN_MODEL=/path/to/model.gguf bash start.sh" >&2
   exit 1
@@ -221,8 +224,8 @@ fi
 # a restart and lets us do llama-server restart + session resume together).
 mkdir -p "$CONFIG_DIR"
 echo "$$" > "$CONFIG_DIR/launcher.pid"
-# Keep a copy of maestro.sh in the config dir for the extension if needed.
-if [ -f "$REPO_ROOT/termux/maestro.sh" ]; then cp -f "$REPO_ROOT/termux/maestro.sh" "$CONFIG_DIR/maestro.sh" 2>/dev/null || true; chmod +x "$CONFIG_DIR/maestro.sh" 2>/dev/null || true; fi
+# 启动代码统一在公有文件夹；清理旧版复制到私有目录的 maestro.sh 副本
+rm -f "$CONFIG_DIR/maestro.sh" 2>/dev/null || true
 # Extension needs to know the ctx/threads defaults.
 cat > "$CONFIG_DIR/chen.env" <<EOF
 CHEN_CTX=$CHEN_CTX
