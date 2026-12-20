@@ -9,11 +9,9 @@
 #   1. installs git/curl if needed
 #   2. git pull 抓取更新 -> $REPO_DIR（已存在则 fetch+reset/pull，否则 clone）
 #   3. creates the shared model folder (default /storage/emulated/0/AI模型)
-#   4. sets up the 「尘」session: 对话名=尘，并设置盐与密码
-#      （使用 /salt（输入盐）与 /password setting（输入密码）命令，交互式隐藏输入；
-#       盐/密码也可用 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供；
-#       chat.py 的 pyzipper / cryptography 为延迟导入，即使 Termux 装不上也能完成初始设置，
-#       故本步不尝试安装这两个依赖；后续加密存档（/chat save 等）需在使用时安装）
+#   4. 设置「尘」会话的公开盐（写入 ~/.config/chen/chat/user_salt.bin，600 权限）。
+#      盐可用 CHEN_CHAT_SALT 提供，否则交互式隐藏输入；留空则跳过（后续自动随机生成）。
+#      会话密码不会落盘：保存/恢复加密会话时再输入（由 Pi 的 /chat 处理，纯 Node 实现）。
 #   5. runs termux/deploy.sh（nodejs、llama-cpp、Pi、models.json、chen 快捷命令、
 #      Pi 扩展）——即「更新指令」；之后直接输入 chen 启动
 #
@@ -23,7 +21,7 @@
 #   CHEN_MODEL_DIR=/storage/emulated/0/AI模型   where the GGUF model lives
 #   CHEN_NO_START=1                       deploy only, do not start chen
 #   CHEN_TERMUX_PREFIX=/data/data/com.termux/files/usr   where chen goes
-#   CHEN_CHAT_SALT / CHEN_CHAT_PW         set the 尘 session salt/password if provided
+#   CHEN_CHAT_SALT                        设置「尘」会话盐（不提供则交互输入）
 # ============================================================================
 set -euo pipefail
 
@@ -37,7 +35,6 @@ REPO_DIR="${CHEN_REPO_DIR:-$HOME/chen-llm}"
 MODEL_DIR="${CHEN_MODEL_DIR:-/storage/emulated/0/AI模型}"
 NO_START="${CHEN_NO_START:-0}"
 CHAT_SALT="${CHEN_CHAT_SALT:-}"
-CHAT_PW="${CHEN_CHAT_PW:-}"
 
 echo "==[0/5] 检查 git / curl"
 if ! command -v git >/dev/null 2>&1; then
@@ -88,44 +85,27 @@ mkdir -p "$SESSDIR" 2>/dev/null || echo "    无法创建会话存档目录 $SES
 echo "    会话存档目录（保存的对话写入此路径，缺失已创建）: $SESSDIR"
 export CHAT_WS="$SESSDIR"
 
-echo "==[3/5] 设置「尘」会话（对话名=尘 + 盐/密码）"
-# 通过管道驱动 termux/chat/chat.py，完成对话名设置与盐/密码设置（隐藏输入）。
-# 盐/密码也可用环境变量 CHEN_CHAT_SALT / CHEN_CHAT_PW 提供（不提供则交互式输入）。
-# 命令用 /salt（输入盐）与 /password setting（输入密码），与 /chat 前缀互不冲突。
-# chat.py 的 pyzipper / cryptography 为延迟导入：初始设置（对话名 + 盐 + 密码）
-# 不依赖这两个包，因此 Termux 装不上它们也能完成本步设置；仅后续加密存档时才需要。
-# 故不再在此处尝试安装（Termux 可能无 pip / 无法访问 PyPI，避免安装步骤挂起或失败）。
+echo "==[3/5] 设置「尘」会话盐"
+# 非交互写入公开盐（user_salt.bin），不进入聊天界面、不产生临时会话，也不把盐/密码当消息。
+# 会话密码不落盘，保存/恢复会话时由使用者在 Pi 的 /chat 里输入。
 CHAT_DIR="$REPO_DIR/termux/chat"
 SALT="${CHEN_CHAT_SALT:-}"
-PW="${CHEN_CHAT_PW:-}"
 if [ -z "$SALT" ]; then
   SALT=$(python3 -c 'import getpass;print(getpass.getpass("盐（隐藏输入）: "))' 2>/dev/null) || SALT=""
 fi
-if [ -z "$PW" ]; then
-  PW=$(python3 -c 'import getpass;print(getpass.getpass("密码（隐藏输入）: "))' 2>/dev/null) || PW=""
-fi
-if [ -z "$PW" ]; then
-  echo "    密码为空，跳过「尘」会话设置（可在 Termux 里手动 /salt、/password setting）。"
-  exit 0
-fi
 if [ -n "$SALT" ]; then
-  echo "    盐：${CHEN_CHAT_SALT:-$SALT}"
+  echo "    盐：$SALT"
+  set +e
+  ( cd "$CHAT_DIR" && CHEN_CHAT_SALT="$SALT" python3 chat.py setsalt )
+  RC=$?
+  set -e
+  if [ "$RC" -ne 0 ]; then
+    echo "    警告: 盐写入失败（跳过）；之后可在聊天里用 /salt 重新设置。"
+  fi
 else
-  echo "    盐：已交互输入"
+  echo "    未输入盐，跳过（之后可在聊天里用 /salt 设置；未设置时将自动生成随机盐）。"
 fi
-{
-  echo "/chat topic 尘"
-  echo "/salt"
-  echo "$SALT"
-  echo "/password setting"
-  echo "$PW"
-} > "$CHAT_DIR/.chat-setup.tmp"
-set +e
-( cd "$CHAT_DIR" && python3 chat.py </"$CHAT_DIR/.chat-setup.tmp" )
-RC=$?
-rm -f "$CHAT_DIR/.chat-setup.tmp"
-echo "    已设置「尘」会话（对话名=尘，盐/密码已写入当前会话）。"
-exit $RC
+echo "    提示: 会话密码不会保存到磁盘，保存/恢复会话时再输入。"
 
 echo "==[4/5] 运行更新指令（termux/deploy.sh）"
 export CHEN_NO_PULL=1

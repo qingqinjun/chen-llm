@@ -858,11 +858,26 @@ def main():
 
 
 def cli(argv):
-    """非交互子命令：init / say / restore / repass / list / crypto-selftest"""
+    """非交互子命令：init / say / save / restore / repass / list / setsalt / crypto-selftest"""
     if not argv:
         main()
         return
     cmd = argv[0]
+    if cmd == "setsalt":
+        # 非交互设置公开盐（写入 user_salt.bin，600 权限），不进入交互聊天，不写入任何消息。
+        # 盐来源：环境变量 CHEN_CHAT_SALT（install.sh 使用），否则第二个参数，否则交互隐藏输入。
+        salt_text = os.environ.get("CHEN_CHAT_SALT", "")
+        if not salt_text and len(argv) > 1:
+            salt_text = argv[1]
+        if not salt_text:
+            salt_text = read_secret("盐（隐藏输入）: ")
+        if not salt_text:
+            print("盐为空，未设置", file=sys.stderr)
+            return 1
+        ensure_dirs()
+        set_user_salt_from_text(salt_text)
+        print("盐已设置（持久化到 user_salt.bin）")
+        return 0
     if cmd == "init":
         topic = argv[1] if len(argv) > 1 else "会话"
         s = Session(topic=safe_name(topic))
