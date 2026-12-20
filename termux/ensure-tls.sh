@@ -7,18 +7,22 @@ TLS_DIR="${1:-${CHEN_TLS_DIR:-$HOME/.config/chen/tls}}"
 
 cert_valid() {
   [ -s "$TLS_DIR/key.pem" ] && [ -s "$TLS_DIR/cert.pem" ] || return 1
-  if command -v openssl >/dev/null 2>&1; then
-    # 同时验证证书可解析、未过期（坏的 notAfter 会在这里失败）
-    openssl x509 -in "$TLS_DIR/cert.pem" -noout -checkend 0 >/dev/null 2>&1 || return 1
-  elif command -v node >/dev/null 2>&1; then
+  if command -v node >/dev/null 2>&1; then
+    # 必须可解析、未过期，并且是 CA:TRUE（CA:FALSE 的自签叶子不能被当作根 CA 信任）
     node -e '
       const fs=require("fs"), crypto=require("crypto");
       try {
         const c=new crypto.X509Certificate(fs.readFileSync(process.argv[1]));
         const now=Date.now();
-        if (!(Date.parse(c.validFrom) <= now && now <= Date.parse(c.validTo))) process.exit(1);
+        if (!c.ca) process.exit(2);
+        if (!(Date.parse(c.validFrom) <= now && now <= Date.parse(c.validTo))) process.exit(3);
       } catch(e) { process.exit(1); }
     ' "$TLS_DIR/cert.pem" >/dev/null 2>&1 || return 1
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    # 同时验证证书可解析、未过期、CA:TRUE（坏的 notAfter 会在 checkend 失败）
+    openssl x509 -in "$TLS_DIR/cert.pem" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    openssl x509 -in "$TLS_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "CA:TRUE" || return 1
   fi
   return 0
 }
@@ -97,8 +101,8 @@ gen_with_node() {
     // 扩展（每项：OID + OCTET STRING(DER 编码的 extnValue)）
     // 注意 Extension ::= SEQUENCE { extnID OID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
     const san = derSeq([derOid("2.5.29.17"), derTag(0x04, derSeq([derTag(0x87, Buffer.from([127,0,0,1])), derTag(0x82, Buffer.from("localhost"))]))]);
-    const bc = derSeq([derOid("2.5.29.19"), derTag(0x01, Buffer.from([0xff])), derTag(0x04, derSeq([]))]); // CA:FALSE
-    const ku = derSeq([derOid("2.5.29.15"), derTag(0x01, Buffer.from([0xff])), derTag(0x04, derTag(0x03, Buffer.from([0x01, 0xa0])))]); // digitalSignature|keyEncipherment
+    const bc = derSeq([derOid("2.5.29.19"), derTag(0x01, Buffer.from([0xff])), derTag(0x04, derSeq([derTag(0x01, Buffer.from([0xff]))]))]); // CA:TRUE
+    const ku = derSeq([derOid("2.5.29.15"), derTag(0x01, Buffer.from([0xff])), derTag(0x04, derTag(0x03, Buffer.from([0x01, 0xa4])))]); // digitalSignature|keyEncipherment|keyCertSign
     const extku = derSeq([derOid("2.5.29.37"), derTag(0x04, derSeq([derOid("1.3.6.1.5.5.7.3.1")]))]);
     const exts = derSeq([san, bc, ku, extku]);
     const tbs = derSeq([derTag(0xa0, derInt(Buffer.from([2]))), serial, sigAlg, name, validity, name, spki, derTag(0xa3, exts)]);
