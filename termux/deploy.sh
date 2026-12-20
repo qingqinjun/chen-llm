@@ -292,6 +292,31 @@ if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ]; then
   cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
   echo "    Pi extension installed: $AGENT_DIR/extensions/chen-tools.ts (/exit, /create-key)"
 fi
+# 同步 chen-code 公有部署目录里的共享插件（联网搜索 /search /fetch、视觉、人味写作）
+SHARED_PLUGIN_DIR="/storage/emulated/0/AI模型/06_模型/尘-基座试用"
+if [ -d "$SHARED_PLUGIN_DIR/pi-extensions" ]; then
+  mkdir -p "$AGENT_DIR/extensions"
+  for _pf in web-tools.ts vision-tools.ts; do
+    if [ -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" ]; then
+      cp -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" "$AGENT_DIR/extensions/$_pf" 2>/dev/null || true
+    fi
+  done
+fi
+if [ -d "$SHARED_PLUGIN_DIR/pi-skills" ]; then
+  for _sk in "$SHARED_PLUGIN_DIR"/pi-skills/*/; do
+    if [ -f "${_sk}SKILL.md" ]; then
+      _name="$(basename "$_sk")"
+      mkdir -p "$AGENT_DIR/skills/$_name"
+      cp -f "${_sk}SKILL.md" "$AGENT_DIR/skills/$_name/SKILL.md" 2>/dev/null || true
+    fi
+  done
+fi
+if [ -d "$SHARED_PLUGIN_DIR/pi-prompts" ]; then
+  mkdir -p "$AGENT_DIR/prompts"
+  for _pm in "$SHARED_PLUGIN_DIR"/pi-prompts/*.md; do
+    if [ -f "$_pm" ]; then cp -f "$_pm" "$AGENT_DIR/prompts/$(basename "$_pm")" 2>/dev/null || true; fi
+  done
+fi
 
 # Pi settings: default provider/model and fast startup (thinking off).
 # Merge into an existing settings.json instead of overwriting other keys.

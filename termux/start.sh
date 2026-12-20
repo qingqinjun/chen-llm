@@ -169,6 +169,32 @@ if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/
   cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
   echo "[chen] 已安装 Pi 扩展：$AGENT_DIR/extensions/chen-tools.ts（/exit、/create-key）"
 fi
+# 同步 chen-code 放在公有部署目录的共享插件（联网搜索 /search /fetch、视觉、人味写作）。
+# 这样 Termux 的 chen 也能拿到与 chen code 相同的最新版 web-tools、human-writing。
+SHARED_PLUGIN_DIR="/storage/emulated/0/AI模型/06_模型/尘-基座试用"
+if [ -d "$SHARED_PLUGIN_DIR/pi-extensions" ]; then
+  mkdir -p "$AGENT_DIR/extensions"
+  for _pf in web-tools.ts vision-tools.ts; do
+    if [ -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" ]; then
+      cp -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" "$AGENT_DIR/extensions/$_pf" 2>/dev/null || true
+    fi
+  done
+fi
+if [ -d "$SHARED_PLUGIN_DIR/pi-skills" ]; then
+  for _sk in "$SHARED_PLUGIN_DIR"/pi-skills/*/; do
+    if [ -f "${_sk}SKILL.md" ]; then
+      _name="$(basename "$_sk")"
+      mkdir -p "$AGENT_DIR/skills/$_name"
+      cp -f "${_sk}SKILL.md" "$AGENT_DIR/skills/$_name/SKILL.md" 2>/dev/null || true
+    fi
+  done
+fi
+if [ -d "$SHARED_PLUGIN_DIR/pi-prompts" ]; then
+  mkdir -p "$AGENT_DIR/prompts"
+  for _pm in "$SHARED_PLUGIN_DIR"/pi-prompts/*.md; do
+    if [ -f "$_pm" ]; then cp -f "$_pm" "$AGENT_DIR/prompts/$(basename "$_pm")" 2>/dev/null || true; fi
+  done
+fi
 # Auto-install the identity prompt (尘 / Chen) so the base model knows its name.
 IDENTITY_SRC="$REPO_ROOT/termux/pi-config/APPEND_SYSTEM.md"
 IDENTITY_DST="$AGENT_DIR/APPEND_SYSTEM.md"
