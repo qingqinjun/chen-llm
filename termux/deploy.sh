@@ -182,9 +182,7 @@ fi
 
 # ---- URL 后缀与 HTTPS 证书（与 chen.sh/maestro.sh/start.sh/Pi 扩展共用）----
 mkdir -p "$CONFIG_DIR/tls"
-if [ ! -s "$CONFIG_DIR/tls/key.pem" ] || [ ! -s "$CONFIG_DIR/tls/cert.pem" ]; then
-  bash "$REPO_ROOT/termux/ensure-tls.sh" "$CONFIG_DIR/tls" >/dev/null 2>&1 || true
-fi
+bash "$REPO_ROOT/termux/ensure-tls.sh" "$CONFIG_DIR/tls" >/dev/null 2>&1 || true
 CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '
   const fs=require("fs"),crypto=require("crypto"),path=require("path");
   const p=process.env.CHEN_URL_CFG; let d={};

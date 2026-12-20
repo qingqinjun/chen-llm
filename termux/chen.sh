@@ -88,7 +88,6 @@ new_key() {
 
 TLS_DIR="$CONFIG_DIR/tls"
 ensure_tls() {
-  [ -s "$TLS_DIR/key.pem" ] && [ -s "$TLS_DIR/cert.pem" ] && return 0
   local root="${CHEN_REPO_ROOT:-$(cat "$CONFIG_DIR/repo-root" 2>/dev/null || true)}"
   for t in "$root/termux/ensure-tls.sh" "/storage/emulated/0/AI模型/chen-llm/termux/ensure-tls.sh" "/sdcard/AI模型/chen-llm/termux/ensure-tls.sh"; do
     [ -f "$t" ] && bash "$t" "$TLS_DIR" >/dev/null 2>&1 && return 0

@@ -49,9 +49,7 @@ CHEN_PORT="${CHEN_PORT:-8080}"
 
 # ---- URL 后缀（随机 8 位字母数字）与 HTTPS（与 maestro/chen.sh/Pi 扩展共用）----
 TLS_DIR="$CONFIG_DIR/tls"
-if [ ! -s "$TLS_DIR/key.pem" ] || [ ! -s "$TLS_DIR/cert.pem" ]; then
-  bash "$REPO_ROOT/termux/ensure-tls.sh" "$TLS_DIR" >/dev/null 2>&1 || true
-fi
+bash "$REPO_ROOT/termux/ensure-tls.sh" "$TLS_DIR" >/dev/null 2>&1 || true
 ensure_url_suffix() {
   if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
   CHEN_URL_CFG="$CONFIG_DIR/url.json" node -e '

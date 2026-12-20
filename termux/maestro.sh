@@ -60,13 +60,11 @@ find_llama() {
 # ---- URL 后缀（随机 8 位字母数字）与 HTTPS（与 chen.sh / start.sh / Pi 扩展共用）----
 URL_CFG="$CONFIG_DIR/url.json"
 TLS_DIR="$CONFIG_DIR/tls"
-if [ ! -s "$TLS_DIR/key.pem" ] || [ ! -s "$TLS_DIR/cert.pem" ]; then
-  _root="${CHEN_REPO_ROOT:-}"
-  [ -n "$_root" ] || _root="$(cat "$CONFIG_DIR/repo-root" 2>/dev/null || true)"
-  for _t in "$_root/termux/ensure-tls.sh" "/storage/emulated/0/AI模型/chen-llm/termux/ensure-tls.sh" "/sdcard/AI模型/chen-llm/termux/ensure-tls.sh"; do
-    [ -f "$_t" ] && bash "$_t" "$TLS_DIR" >/dev/null 2>&1 && break
-  done
-fi
+_root="${CHEN_REPO_ROOT:-}"
+[ -n "$_root" ] || _root="$(cat "$CONFIG_DIR/repo-root" 2>/dev/null || true)"
+for _t in "$_root/termux/ensure-tls.sh" "/storage/emulated/0/AI模型/chen-llm/termux/ensure-tls.sh" "/sdcard/AI模型/chen-llm/termux/ensure-tls.sh"; do
+  [ -f "$_t" ] && bash "$_t" "$TLS_DIR" >/dev/null 2>&1 && break
+done
 ensure_url_suffix() {
   if [ -n "${CHEN_URL_SUFFIX:-}" ]; then printf '%s' "$CHEN_URL_SUFFIX"; return 0; fi
   CHEN_URL_CFG="$URL_CFG" node -e '

@@ -5,9 +5,28 @@
 set -euo pipefail
 TLS_DIR="${1:-${CHEN_TLS_DIR:-$HOME/.config/chen/tls}}"
 
-if [ -s "$TLS_DIR/key.pem" ] && [ -s "$TLS_DIR/cert.pem" ]; then
+cert_valid() {
+  [ -s "$TLS_DIR/key.pem" ] && [ -s "$TLS_DIR/cert.pem" ] || return 1
+  if command -v openssl >/dev/null 2>&1; then
+    # 同时验证证书可解析、未过期（坏的 notAfter 会在这里失败）
+    openssl x509 -in "$TLS_DIR/cert.pem" -noout -checkend 0 >/dev/null 2>&1 || return 1
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      const fs=require("fs"), crypto=require("crypto");
+      try {
+        const c=new crypto.X509Certificate(fs.readFileSync(process.argv[1]));
+        const now=Date.now();
+        if (!(Date.parse(c.validFrom) <= now && now <= Date.parse(c.validTo))) process.exit(1);
+      } catch(e) { process.exit(1); }
+    ' "$TLS_DIR/cert.pem" >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+if cert_valid; then
   exit 0
 fi
+rm -f "$TLS_DIR/key.pem" "$TLS_DIR/cert.pem"
 mkdir -p "$TLS_DIR"
 
 gen_with_openssl() {
@@ -55,7 +74,12 @@ gen_with_node() {
     function derNull(){ return Buffer.from([0x05,0x00]); }
     function derUTF8(s){ return derTag(0x0c, Buffer.from(s,"utf8")); }
     function derBitString(buf){ return derTag(0x03, Buffer.concat([Buffer.from([0]), buf])); }
-    function derTime(d){ const s=d.toISOString().replace(/[-:T]/g,"").slice(0,14)+"Z"; return derTag(0x17, Buffer.from(s,"ascii")); }
+    function derTime(d){
+      const iso=d.toISOString(); const y=iso.slice(0,4);
+      const body=iso.slice(5,7)+iso.slice(8,10)+iso.slice(11,13)+iso.slice(14,16)+iso.slice(17,19)+"Z";
+      if(y >= "1950" && y <= "2049") return derTag(0x17, Buffer.from(iso.slice(2,4)+body,"ascii"));
+      return derTag(0x18, Buffer.from(y+body,"ascii"));
+    }
     // 解析 SPKI: 取 BIT STRING 内容
     function parseSpki(der){
       let i=0; function readLen(){ let b=der[i++]; if(b<0x80) return b; let n=b&0x7f, v=0; while(n--) v=(v<<8)|der[i++]; return v; }
