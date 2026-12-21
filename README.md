@@ -156,7 +156,7 @@ chen
 - **默认上下文 328000、线程 2**（`CHEN_CTX` / `CHEN_THREADS` 可覆盖）；在 Pi 里用 `/ctx <数字>`、`/t <数字>` 修改。修改后会自动重启 llama-server，并保留当前聊天记录（同一 Pi 会话文件恢复）。
 - 启动失败或内存不足时（例如上下文设得太大），会自动回退到 **16384**（或上一次可用的值）并给出提示；提示里会显示实际使用的上下文/线程。
 - `/model`：在本地「尘」和其他云端模型间切换。切到云端时会提示“内容会发送给该服务商”，并**默认新建会话、不带之前的聊天记录**。
-- `/add-model`：添加 OpenAI 兼容的云端模型（接口地址 Base URL、模型名、API Key）。API Key 输入时**不回显**，保存在本机 `~/.config/chen/models.json`（权限 600），不写入代码/日志/Git（`.gitignore` 已排除本机配置目录）。
+- `/add-model`：添加 OpenAI 兼容的云端模型（接口地址 Base URL、模型名、API Key）。模型名输入 `all` 会自动请求该 Base URL 的 `/models` 获取全部模型并全部加入云端列表；获取失败会提示「请手动添加模型名」。API Key 输入时**不回显**，保存在本机 `~/.config/chen/models.json`（权限 600），不写入代码/日志/Git（`.gitignore` 已排除本机配置目录）。
 - `/models` 查看列表、`/del-model <名字>` 删除、`/new` 新开会话。
 
 ### `chen` 快捷命令
