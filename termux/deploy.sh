@@ -296,7 +296,7 @@ fi
 SHARED_PLUGIN_DIR="/storage/emulated/0/AI模型/06_模型/尘-基座试用"
 if [ -d "$SHARED_PLUGIN_DIR/pi-extensions" ]; then
   mkdir -p "$AGENT_DIR/extensions"
-  for _pf in web-tools.ts vision-tools.ts; do
+  for _pf in web-tools.ts vision-tools.ts yixue-tools.ts; do
     if [ -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" ]; then
       cp -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" "$AGENT_DIR/extensions/$_pf" 2>/dev/null || true
     fi
@@ -348,6 +348,11 @@ if [ -f "$IDENTITY_SRC" ]; then
   elif ! grep -q "你是「尘」" "$IDENTITY_DST" 2>/dev/null; then
     printf '\n\n' >> "$IDENTITY_DST"
     cat "$IDENTITY_SRC" >> "$IDENTITY_DST"
+  fi
+  # 旧版身份提示没有玄学随机取象段时补上，确保 /random /divine 的用法能被模型看到。
+  if [ -f "$REPO_ROOT/termux/pi-config/APPEND_YIXUE.md" ] && ! grep -q "随机数与玄学取象" "$IDENTITY_DST" 2>/dev/null; then
+    printf '\n\n' >> "$IDENTITY_DST"
+    cat "$REPO_ROOT/termux/pi-config/APPEND_YIXUE.md" >> "$IDENTITY_DST"
   fi
   echo "    Identity prompt: $IDENTITY_DST (你是尘 / Chen)"
 fi
