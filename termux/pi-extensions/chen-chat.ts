@@ -1,5 +1,5 @@
 // 尘 / 尘 code 共用：加密对话归档（真实 ZIP，密码 = PBKDF2(盐, 用户密码) 的哈希）
-// - 对话退出/切换时自动保存为 <日期>_<前十条对话总结≤10字>.zip
+// - 所有对话共用一个加密 zip：会话目录/聊天记录.zip（内部按对话保存，退出/切换自动更新）
 // - 标准 ZIP（ZipCrypto）加密，压缩包密码是派生哈希，不是用户原始密码
 // - 手动解压需用盐 + 密码计算哈希，再输入哈希解开 zip
 import * as fs from "node:fs";
@@ -483,11 +483,211 @@ function splitArgs(s: string): string[] {
   return out;
 }
 
+// ---------- 归档：所有对话共用一个加密 zip（聊天记录.zip） ----------
+const UNIFIED_NAME = "聊天记录.zip";
+const UNIFIED_VERSION = 1;
+const CONV_DIR = "conversations";
+type ConvMeta = { id: string; topic: string; file: string; count: number; created: string; updated: string };
+type ConvIndex = { v: number; updated: string; conversations: ConvMeta[] };
+type ConvStore = { index: ConvIndex; entries: Map<string, Buffer> };
+
+function unifiedArchivePath(): string {
+  return path.join(chatSessionDir(), UNIFIED_NAME);
+}
+function nowIso(): string { return new Date().toISOString(); }
+function newConvId(): string {
+  return `c_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+}
+function emptyConvIndex(): ConvIndex {
+  return { v: UNIFIED_VERSION, updated: nowIso(), conversations: [] };
+}
+function parseMessagesJsonl(raw: Buffer | string): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  const lines = Buffer.isBuffer(raw) ? raw.toString("utf8").split(/\r?\n/) : String(raw).split(/\r?\n/);
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const m = JSON.parse(t);
+      if (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") {
+        out.push({ role: m.role, content: m.content, ...(typeof m.timestamp === "number" ? { timestamp: m.timestamp } : {}) });
+      }
+    } catch {}
+  }
+  return out;
+}
+function messagesToJsonl(msgs: ChatMessage[]): string {
+  return msgs.map((m) => JSON.stringify({ role: m.role, content: m.content, ...(typeof m.timestamp === "number" ? { timestamp: m.timestamp } : {}) })).join("\n") + "\n";
+}
+function readConvStore(key: string): ConvStore {
+  const p = unifiedArchivePath();
+  let entries = new Map<string, Buffer>();
+  if (fs.existsSync(p)) entries = readZipEntries(fs.readFileSync(p), key);
+  let index = emptyConvIndex();
+  const ib = entries.get("index.json");
+  if (ib) {
+    try {
+      const j = JSON.parse(ib.toString("utf8"));
+      if (j && Array.isArray(j.conversations)) {
+        index = {
+          v: Number(j.v) || UNIFIED_VERSION,
+          updated: String(j.updated || nowIso()),
+          conversations: j.conversations.filter((c: any) =>
+            c && typeof c.id === "string" && typeof c.topic === "string" && typeof c.file === "string"
+          ).map((c: any) => ({
+            id: c.id, topic: c.topic, file: c.file, count: Number(c.count) || 0,
+            created: String(c.created || nowIso()), updated: String(c.updated || nowIso()),
+          })),
+        };
+      }
+    } catch {}
+  }
+  return { index, entries };
+}
+function writeConvStore(store: ConvStore, key: string): void {
+  store.index.v = UNIFIED_VERSION;
+  store.index.updated = nowIso();
+  const valid = store.index.conversations.filter((c) => store.entries.has(c.file));
+  store.index.conversations = valid;
+  const out: ZipEntry[] = [{ name: "index.json", data: Buffer.from(JSON.stringify(store.index, null, 2) + "\n", "utf8") }];
+  for (const c of valid) {
+    const data = store.entries.get(c.file);
+    if (data) out.push({ name: c.file, data });
+  }
+  const zip = writeZipEntries(out, key);
+  const p = unifiedArchivePath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = p + ".tmp." + process.pid;
+  fs.writeFileSync(tmp, zip, { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch {}
+  fs.renameSync(tmp, p);
+  // 写入后立刻验证能解开且每个对话都在
+  const check = readConvStore(key);
+  for (const c of valid) {
+    if (!check.entries.has(c.file)) throw new Error("聊天记录.zip 校验失败：缺少对话文件 " + c.file);
+  }
+}
+function topicToFile(topic: string): string {
+  return `${CONV_DIR}/${sanitizeTopic(topic, 80)}.jsonl`;
+}
+function uniqueTopicForIndex(index: ConvIndex, baseTopic: string, limit = 10, skipId?: string): { topic: string; file: string } {
+  const base = limit > 10 ? sanitizeTopic(baseTopic, limit) : (compactTitle(baseTopic, limit) || "对话");
+  let n = 1;
+  let topic = base;
+  while (true) {
+    const file = topicToFile(topic);
+    const conflict = index.conversations.some((c) => c.id !== skipId && (c.topic === topic || c.file === file));
+    if (!conflict) return { topic, file };
+    n++;
+    const suffix = `_${n}`;
+    topic = limit > 10
+      ? sanitizeTopic(base, Math.max(1, limit - suffix.length)) + suffix
+      : compactTitle(base, Math.max(1, limit - suffix.length)) + suffix;
+  }
+}
+function legacyZipFiles(): string[] {
+  try {
+    return fs.readdirSync(chatSessionDir()).filter((f) => f.toLowerCase().endsWith(".zip") && f !== UNIFIED_NAME);
+  } catch { return []; }
+}
+function migrateLegacyZips(key: string): { migrated: number; failed: string[] } {
+  const files = legacyZipFiles();
+  if (!files.length) return { migrated: 0, failed: [] };
+  let store: ConvStore;
+  try { store = readConvStore(key); } catch { return { migrated: 0, failed: files }; }
+  const done: string[] = [];
+  const failed: string[] = [];
+  let changed = false;
+  for (const fn of files) {
+    try {
+      const blob = fs.readFileSync(path.join(chatSessionDir(), fn));
+      const ent = readZipEntries(blob, key);
+      const mraw = ent.get("messages.jsonl");
+      if (!mraw) throw new Error("缺少 messages.jsonl");
+      const msgs = parseMessagesJsonl(mraw);
+      if (!msgs.length) throw new Error("空对话");
+      let meta: any = {};
+      const mb = ent.get("meta.json");
+      if (mb) { try { meta = JSON.parse(mb.toString("utf8")); } catch {} }
+      const baseTopic = meta.topic || chatTopicOf(fn) || summarizeChatTitle(msgs) || "对话";
+      const { topic, file } = uniqueTopicForIndex(store.index, String(baseTopic), 80);
+      const id = (typeof meta.id === "string" && meta.id) ? meta.id : newConvId();
+      const created = meta.created || nowIso();
+      store.entries.set(file, Buffer.from(messagesToJsonl(msgs), "utf8"));
+      store.index.conversations.push({ id, topic, file, count: msgs.length, created, updated: nowIso() });
+      done.push(fn);
+      changed = true;
+    } catch (e: any) {
+      failed.push(fn);
+      logChat(`旧分文件存档迁移失败 ${fn}: ${e?.message || e}`);
+    }
+  }
+  if (changed) {
+    writeConvStore(store, key);
+    for (const fn of done) {
+      try { fs.unlinkSync(path.join(chatSessionDir(), fn)); } catch {}
+    }
+    logChat(`旧分文件存档合并到 ${UNIFIED_NAME}: ${done.length} 个`);
+  }
+  return { migrated: done.length, failed };
+}
+function safeMigrateLegacy(key: string): void {
+  try {
+    const r = migrateLegacyZips(key);
+    if (r.failed.length) logChat(`旧分文件存档未合并: ${r.failed.join(", ")}`);
+  } catch (e: any) {
+    logChat("旧分文件存档合并异常: " + (e?.message || e));
+  }
+}
+
+// 记录“当前活跃 Pi 会话文件 → 归档中的对话 id/标题”，用于恢复后继续更新同一个对话而不是重复生成。
+function sessionMapFile(): string { return path.join(chatConfigDir(), "session-map.json"); }
+type SessionMapping = { id: string; topic: string };
+function readSessionMap(): Record<string, SessionMapping> {
+  try {
+    const d = JSON.parse(fs.readFileSync(sessionMapFile(), "utf8"));
+    return d && typeof d === "object" ? d : {};
+  } catch { return {}; }
+}
+function writeSessionMap(m: Record<string, SessionMapping>): void {
+  const p = sessionMapFile();
+  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+  const tmp = p + ".tmp." + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(m, null, 2) + "\n", { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch {}
+  fs.renameSync(tmp, p);
+}
+function rememberSession(sessionFile: string | undefined, mapping: SessionMapping): void {
+  if (!sessionFile) return;
+  try {
+    const m = readSessionMap();
+    m[path.resolve(sessionFile)] = mapping;
+    writeSessionMap(m);
+  } catch {}
+}
+function takeSessionMapping(sessionFile: string): SessionMapping | null {
+  try {
+    const m = readSessionMap();
+    const k = path.resolve(sessionFile);
+    const v = m[k];
+    if (v && typeof v.id === "string") { delete m[k]; writeSessionMap(m); return v; }
+  } catch {}
+  return null;
+}
+function restoreSessionMapping(sessionFile: string, mapping: SessionMapping): void {
+  try {
+    const m = readSessionMap();
+    m[path.resolve(sessionFile)] = mapping;
+    writeSessionMap(m);
+  } catch {}
+}
+
 // ---------- 归档 ----------
 export async function finalizeChatSession(ctx: any, opts: any = {}): Promise<{ ok: boolean; file?: string; topic?: string; message: string }> {
+  let sessionFile = "";
+  let takenMapping: SessionMapping | null = null;
   try {
     const interactive = !!opts.interactive;
-    let sessionFile = "";
     try { sessionFile = String(ctx?.sessionManager?.getSessionFile?.() || ""); } catch {}
     if (!sessionFile) return { ok: true, message: "当前不是持久会话，未生成压缩包" };
     if (!fs.existsSync(sessionFile)) return { ok: true, message: "会话文件已归档或不存在" };
@@ -509,32 +709,37 @@ export async function finalizeChatSession(ctx: any, opts: any = {}): Promise<{ o
     const key = readStoredKey();
     if (!key) return { ok: false, message: "未设置加密密钥（请先 /chat setting）" };
     fs.mkdirSync(dir, { recursive: true });
-    const title = summarizeChatTitle(msgs);
-    const { topic, file } = uniqueArchiveFile(dir, title);
-    const outPath = path.join(dir, file);
-    const meta = {
-      topic, count: msgs.length, created: new Date().toISOString(), v: ARCHIVE_VERSION,
-      format: "zipcrypto", kdf: "pbkdf2-sha256", iterations: PBKDF2_ITER,
-    };
-    const messagesText = msgs.map((m) => JSON.stringify(m)).join("\n") + "\n";
-    const entries: ZipEntry[] = [
-      { name: "meta.json", data: Buffer.from(JSON.stringify(meta, null, 2) + "\n", "utf8") },
-      { name: "messages.jsonl", data: Buffer.from(messagesText, "utf8") },
-    ];
-    const zip = writeZipEntries(entries, key);
-    const tmp = outPath + ".tmp." + process.pid;
-    fs.writeFileSync(tmp, zip, { mode: 0o600 });
-    try { fs.chmodSync(tmp, 0o600); } catch {}
-    fs.renameSync(tmp, outPath);
-    // 写入后立刻验证可解开且条数一致
-    const check = unzipArchiveBytes(fs.readFileSync(outPath), key);
-    if (check.messages.length !== msgs.length) throw new Error("归档校验条数不一致");
+    safeMigrateLegacy(key);
+    const store = readConvStore(key);
+    takenMapping = takeSessionMapping(sessionFile);
+    let entry: ConvMeta | null = null;
+    if (takenMapping?.id) entry = store.index.conversations.find((c) => c.id === takenMapping!.id) || null;
+    const now = nowIso();
+    if (!entry) {
+      const baseTopic = takenMapping?.topic ? compactTitle(takenMapping.topic, 10) : summarizeChatTitle(msgs);
+      const uniq = uniqueTopicForIndex(store.index, baseTopic, 10);
+      entry = { id: newConvId(), topic: uniq.topic, file: uniq.file, count: msgs.length, created: now, updated: now };
+      store.index.conversations.push(entry);
+    } else {
+      entry.count = msgs.length;
+      entry.updated = now;
+    }
+    store.entries.set(entry.file, Buffer.from(messagesToJsonl(msgs), "utf8"));
+    writeConvStore(store, key);
+    const check = readConvStore(key);
+    const ce = check.index.conversations.find((c) => c.id === entry!.id);
+    if (!ce || !check.entries.has(ce.file)) throw new Error("归档校验失败");
+    if (parseMessagesJsonl(check.entries.get(ce.file)!).length !== msgs.length) throw new Error("归档条数校验失败");
     if (isInsideDir(sessionFile, dir)) {
       try { fs.unlinkSync(sessionFile); } catch {}
     }
-    logChat(`归档 ${file} ${msgs.length}条`);
-    return { ok: true, file: outPath, topic, message: `已保存加密对话「${topic}」：${file}（${msgs.length} 条）` };
+    logChat(`归档到 ${UNIFIED_NAME}: ${entry.topic} ${msgs.length} 条，共 ${check.index.conversations.length} 个对话`);
+    return {
+      ok: true, file: unifiedArchivePath(), topic: entry.topic,
+      message: `已保存加密对话「${entry.topic}」到 ${UNIFIED_NAME}（共 ${check.index.conversations.length} 个对话，当前 ${msgs.length} 条）`,
+    };
   } catch (e: any) {
+    if (sessionFile && takenMapping) restoreSessionMapping(sessionFile, takenMapping);
     logChat("归档失败: " + (e?.stack || e));
     return { ok: false, message: `保存加密对话失败：${e?.message || e}` };
   }
@@ -560,12 +765,11 @@ function reencryptArchives(oldKey: string, newKey: string): { ok: boolean; messa
     }
     for (const st of staged) {
       const p = path.join(dir, st.fn);
-      const check = unzipArchiveBytes(st.data, newKey);
-      if (!check) throw new Error("迁移校验失败");
+      readZipEntries(st.data, newKey);
       fs.renameSync(st.tmp, p);
       try { fs.chmodSync(p, 0o600); } catch {}
     }
-    return { ok: true, message: `已重新加密 ${staged.length} 个旧存档` };
+    return { ok: true, message: `已重新加密 ${staged.length} 个存档` };
   } catch (e: any) {
     for (const st of staged) { try { fs.unlinkSync(st.tmp); } catch {} }
     return { ok: false, message: e?.message || String(e) };
@@ -599,7 +803,7 @@ async function chatSetting(ctx: any): Promise<void> {
       `zip 密码 = PBKDF2-HMAC-SHA256(密码, 盐, ${PBKDF2_ITER}, ${PBKDF2_DKLEN} 字节) 的十六进制字符串。`,
       "手动解压时不能直接输入原密码；先算哈希，再把哈希作为 zip 密码。",
       `盐文件：${saltPath()}`,
-      "以后退出/切换会话会自动保存为加密 zip。",
+      `所有对话保存在一个压缩包：${unifiedArchivePath()}`,
     ].join("\n"),
     "info",
   );
@@ -612,63 +816,68 @@ export async function ensureChatCredential(ctx: any): Promise<boolean> {
   } catch {}
   return hasCredentials();
 }
-function resolveArchive(nameRaw: string): string {
+function findConversation(index: ConvIndex, nameRaw: string): ConvMeta | undefined {
   const name = String(nameRaw || "").trim();
-  if (!name) return "";
-  const dir = chatSessionDir();
-  let entries: string[] = [];
-  try { entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
-  for (const fn of entries) {
-    const base = fn.slice(0, -4);
-    if (name === fn || name === base || name === chatTopicOf(fn)) return path.join(dir, fn);
+  if (!name) return undefined;
+  const baseOf = (f: string) => path.basename(f).replace(/\.jsonl$/i, "");
+  for (const c of index.conversations) {
+    if (name === c.topic || name === c.file || name === baseOf(c.file)) return c;
   }
-  for (const fn of entries) {
-    if (fn.includes(name) || chatTopicOf(fn).includes(name)) return path.join(dir, fn);
+  for (const c of index.conversations) {
+    if (c.topic.includes(name) || baseOf(c.file).includes(name)) return c;
   }
-  return "";
+  return undefined;
+}
+export function resolveArchive(nameRaw: string): string {
+  try {
+    const key = readStoredKey();
+    if (!key) return "";
+    const store = readConvStore(key);
+    return findConversation(store.index, nameRaw) ? unifiedArchivePath() : "";
+  } catch { return ""; }
 }
 async function listChatArchives(ctx: any): Promise<void> {
   if (!hasCredentials()) { ctx.ui?.notify?.("尚未设置盐与密码，请先输入 /chat setting", "info"); return; }
   const pw = await askHidden(ctx, "密码（不回显）:");
   if (pw === undefined) return;
   const hash = deriveArchiveHash(String(pw), readStoredSalt());
-  const dir = chatSessionDir();
-  let files: string[] = [];
-  try { files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")); } catch {}
-  if (!files.length) { ctx.ui?.notify?.(`会话目录为空：${dir}`, "info"); return; }
-  const okList: Array<{ topic: string; file: string; size: number }> = [];
-  const badList: string[] = [];
-  for (const fn of files) {
-    try {
-      const st = fs.statSync(path.join(dir, fn));
-      const blob = fs.readFileSync(path.join(dir, fn));
-      const dec = parseMessagesFromArchive(blob, hash);
-      if (!dec.messages.length && !dec.meta) throw new Error("empty");
-      okList.push({ topic: chatTopicOf(fn), file: fn, size: st.size });
-    } catch {
-      badList.push(chatTopicOf(fn));
+  safeMigrateLegacy(hash);
+  let store: ConvStore | null = null;
+  try { store = readConvStore(hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
+  if (!store || !store.index.conversations.length) {
+    if (!fs.existsSync(unifiedArchivePath()) && legacyZipFiles().length) {
+      ctx.ui?.notify?.("密码错误，或有旧存档不是新的标准加密 zip，无法读取。", "error");
+    } else {
+      ctx.ui?.notify?.(`聊天记录为空：${unifiedArchivePath()}`, "info");
     }
+    return;
   }
-  if (!okList.length) { ctx.ui?.notify?.("密码错误或存档损坏：没有任何对话能用该密码解开。", "error"); return; }
-  okList.sort((a, b) => a.file.localeCompare(b.file));
-  const lines = ["加密对话列表："];
-  okList.forEach((c, i) => lines.push(`  ${i + 1}. ${c.topic}    (${c.file}, ${(c.size / 1024).toFixed(1)}KB)`));
-  if (badList.length) lines.push("", `无法用该密码解开：${badList.join("、")}`);
+  let size = 0;
+  try { size = fs.statSync(unifiedArchivePath()).size; } catch {}
+  const list = store.index.conversations.slice().sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")) || a.topic.localeCompare(b.topic));
+  const lines = [
+    "加密聊天记录（所有对话共用一个 zip）：",
+    `文件：${UNIFIED_NAME}（${(size / 1024).toFixed(1)}KB，共 ${list.length} 个对话）`,
+  ];
+  list.forEach((c, i) => lines.push(`  ${i + 1}. ${c.topic}（${c.count} 条）`));
   lines.push("", "用法：/chat <名字> 恢复；/kill chat <名字> 删除；/name chat <旧名> <新名> 改名");
   ctx.ui?.notify?.(lines.join("\n"), "info");
 }
 async function restoreChat(name: string, ctx: any, opts: any): Promise<void> {
-  const arch = resolveArchive(name);
-  if (!arch) { ctx.ui?.notify?.(`找不到对话：${name}`, "error"); return; }
   if (!hasCredentials()) { ctx.ui?.notify?.("尚未设置盐与密码，请先输入 /chat setting", "info"); return; }
   const pw = await askHidden(ctx, "密码（不回显）:");
   if (pw === undefined) return;
   const hash = deriveArchiveHash(String(pw), readStoredSalt());
-  let dec: { messages: ChatMessage[]; meta: any };
-  try { dec = parseMessagesFromArchive(fs.readFileSync(arch), hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
-  const msgs = Array.isArray(dec.messages) ? dec.messages : [];
-  if (!msgs.length) { ctx.ui?.notify?.(`对话「${chatTopicOf(path.basename(arch))}」为空`, "info"); return; }
-  const lines = [`已解开对话「${chatTopicOf(path.basename(arch))}」（${msgs.length} 条），正在导入...`, ""];
+  safeMigrateLegacy(hash);
+  let store: ConvStore;
+  try { store = readConvStore(hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
+  const entry = findConversation(store.index, name);
+  if (!entry) { ctx.ui?.notify?.(`找不到对话：${name}`, "error"); return; }
+  const raw = store.entries.get(entry.file);
+  if (!raw) { ctx.ui?.notify?.("对话文件缺失", "error"); return; }
+  const msgs = parseMessagesJsonl(raw);
+  if (!msgs.length) { ctx.ui?.notify?.(`对话「${entry.topic}」为空`, "info"); return; }
+  const lines = [`已解开对话「${entry.topic}」（${msgs.length} 条），正在导入...`, ""];
   for (const m of msgs.slice(-20)) {
     const role = m.role === "user" ? "你" : "尘";
     lines.push(`[${role}] ${String(m.content).replace(/\n/g, " ").slice(0, 120)}`);
@@ -683,19 +892,23 @@ async function restoreChat(name: string, ctx: any, opts: any): Promise<void> {
         for (let i = 0; i < msgs.length; i++) {
           const m = msgs[i];
           const content = [{ type: "text", text: String(m.content ?? "") }];
-          let entry: any;
+          let entryMsg: any;
           if (m.role === "assistant") {
-            entry = {
+            entryMsg = {
               role: "assistant", content, api: "openai-completions",
               provider: opts?.provider || "chen", model: opts?.model || "尘",
               usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
               stopReason: "stop", timestamp: now + i,
             };
           } else {
-            entry = { role: "user", content, timestamp: now + i };
+            entryMsg = { role: "user", content, timestamp: now + i };
           }
-          try { sm.appendMessage(entry); } catch {}
+          try { sm.appendMessage(entryMsg); } catch {}
         }
+        try {
+          const sf = String(newCtx?.sessionManager?.getSessionFile?.() || "");
+          if (sf) rememberSession(sf, { id: entry.id, topic: entry.topic });
+        } catch {}
       },
     });
   } catch (e: any) {
@@ -706,37 +919,33 @@ async function renameChat(oldName: string, newName: string, ctx: any): Promise<v
   oldName = String(oldName || "").trim();
   newName = String(newName || "").trim();
   if (!oldName || !newName) { ctx.ui?.notify?.("用法：/name chat <旧对话名称> <新对话名称>（回车后输入密码）", "info"); return; }
-  const arch = resolveArchive(oldName);
-  if (!arch) { ctx.ui?.notify?.(`找不到对话：${oldName}`, "error"); return; }
   if (!hasCredentials()) { ctx.ui?.notify?.("尚未设置盐与密码，请先输入 /chat setting", "info"); return; }
   const pw = await askHidden(ctx, "密码（不回显）:");
   if (pw === undefined) return;
   const hash = deriveArchiveHash(String(pw), readStoredSalt());
-  let dec: { messages: ChatMessage[]; meta: any };
-  try { dec = parseMessagesFromArchive(fs.readFileSync(arch), hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
-  const newSafe = sanitizeTopic(newName, 80);
-  if (!newSafe) { ctx.ui?.notify?.("新名字为空", "error"); return; }
-  const oldFile = path.basename(arch);
-  const m = oldFile.match(/^(\d{8})_/);
-  const prefix = m ? m[1] : datePrefix();
-  const dst = path.join(chatSessionDir(), `${prefix}_${newSafe}.zip`);
-  if (dst === arch) { ctx.ui?.notify?.(`对话名未变：${newSafe}`, "info"); return; }
-  if (fs.existsSync(dst)) { ctx.ui?.notify?.(`目标已存在：${path.basename(dst)}`, "error"); return; }
+  safeMigrateLegacy(hash);
+  let store: ConvStore;
+  try { store = readConvStore(hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
+  const entry = findConversation(store.index, oldName);
+  if (!entry) { ctx.ui?.notify?.(`找不到对话：${oldName}`, "error"); return; }
+  const newTopic = sanitizeTopic(newName, 80);
+  if (!newTopic) { ctx.ui?.notify?.("新名字为空", "error"); return; }
+  if (newTopic === entry.topic) { ctx.ui?.notify?.(`对话名未变：${newTopic}`, "info"); return; }
+  if (store.index.conversations.some((c) => c.id !== entry.id && c.topic === newTopic)) {
+    ctx.ui?.notify?.(`目标已存在：${newTopic}`, "error"); return;
+  }
+  const newFile = topicToFile(newTopic);
+  if (store.entries.has(newFile)) { ctx.ui?.notify?.(`目标已存在：${newTopic}`, "error"); return; }
+  const raw = store.entries.get(entry.file);
+  if (!raw) { ctx.ui?.notify?.("对话文件缺失", "error"); return; }
   try {
-    const meta = { ...(dec.meta || {}), topic: newSafe, count: dec.messages.length, v: ARCHIVE_VERSION, format: "zipcrypto", kdf: "pbkdf2-sha256", iterations: PBKDF2_ITER };
-    const entries: ZipEntry[] = [
-      { name: "meta.json", data: Buffer.from(JSON.stringify(meta, null, 2) + "\n", "utf8") },
-      { name: "messages.jsonl", data: Buffer.from(dec.messages.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8") },
-    ];
-    const zip = writeZipEntries(entries, hash);
-    const tmp = dst + ".tmp." + process.pid;
-    fs.writeFileSync(tmp, zip, { mode: 0o600 });
-    try { fs.chmodSync(tmp, 0o600); } catch {}
-    const check = unzipArchiveBytes(zip, hash);
-    if (check.messages.length !== dec.messages.length) throw new Error("校验条数不一致");
-    fs.renameSync(tmp, dst);
-    fs.unlinkSync(arch);
-    ctx.ui?.notify?.(`已把「${oldName}」改名为「${newSafe}」`, "info");
+    store.entries.delete(entry.file);
+    store.entries.set(newFile, raw);
+    entry.topic = newTopic;
+    entry.file = newFile;
+    entry.updated = nowIso();
+    writeConvStore(store, hash);
+    ctx.ui?.notify?.(`已把「${oldName}」改名为「${newTopic}」（仍在 ${UNIFIED_NAME} 中）`, "info");
   } catch (e: any) {
     ctx.ui?.notify?.(`改名失败：${e?.message || e}`, "error");
   }
@@ -744,19 +953,22 @@ async function renameChat(oldName: string, newName: string, ctx: any): Promise<v
 async function killChat(name: string, ctx: any): Promise<void> {
   name = String(name || "").trim();
   if (!name) { ctx.ui?.notify?.("用法：/kill chat <对话名称>", "info"); return; }
-  const arch = resolveArchive(name);
-  if (!arch) { ctx.ui?.notify?.(`找不到对话：${name}`, "error"); return; }
   if (!hasCredentials()) { ctx.ui?.notify?.("尚未设置盐与密码，请先输入 /chat setting", "info"); return; }
   const pw = await askHidden(ctx, "密码（不回显）:");
   if (pw === undefined) return;
   const hash = deriveArchiveHash(String(pw), readStoredSalt());
-  try { parseMessagesFromArchive(fs.readFileSync(arch), hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
-  const topic = chatTopicOf(path.basename(arch));
-  const ok = await askConfirm(ctx, "删除对话", `确定要删除对话「${topic}」吗？此操作不能撤销。`);
+  safeMigrateLegacy(hash);
+  let store: ConvStore;
+  try { store = readConvStore(hash); } catch { ctx.ui?.notify?.("密码错误或存档损坏", "error"); return; }
+  const entry = findConversation(store.index, name);
+  if (!entry) { ctx.ui?.notify?.(`找不到对话：${name}`, "error"); return; }
+  const ok = await askConfirm(ctx, "删除对话", `确定要删除对话「${entry.topic}」吗？（从 ${UNIFIED_NAME} 中移除，不能撤销）`);
   if (!ok) { ctx.ui?.notify?.("已取消删除", "info"); return; }
   try {
-    fs.unlinkSync(arch);
-    ctx.ui?.notify?.(`已删除对话「${topic}」`, "info");
+    store.index.conversations = store.index.conversations.filter((c) => c.id !== entry.id);
+    store.entries.delete(entry.file);
+    writeConvStore(store, hash);
+    ctx.ui?.notify?.(`已删除对话「${entry.topic}」（${UNIFIED_NAME} 中剩余 ${store.index.conversations.length} 个对话）`, "info");
   } catch (e: any) {
     ctx.ui?.notify?.(`删除失败：${e?.message || e}`, "error");
   }
@@ -773,7 +985,7 @@ export async function handleChatKill(args: string, ctx: any): Promise<boolean> {
 export function registerChatManager(pi: any, opts: any = {}): void {
   pi.on("session_start", async (_event: any, ctx: any) => {
     if (!hasCredentials()) {
-      try { ctx.ui?.notify?.("尚未设置加密对话：输入 /chat setting 设置盐与密码；之后退出/切换会自动把聊天记录保存为加密 zip。", "info"); } catch {}
+      try { ctx.ui?.notify?.("尚未设置加密对话：输入 /chat setting 设置盐与密码；之后退出/切换会自动把全部聊天记录保存到 聊天记录.zip。", "info"); } catch {}
     }
   });
   pi.on("session_before_switch", async (_event: any, ctx: any) => {
@@ -828,7 +1040,7 @@ export function registerChatManager(pi: any, opts: any = {}): void {
   });
 }
 
-export { chatSetting, listChatArchives, restoreChat, renameChat, killChat, resolveArchive, readStoredSalt, readStoredKey, saveCredentials };
+export { chatSetting, listChatArchives, restoreChat, renameChat, killChat, readStoredSalt, readStoredKey, saveCredentials };
 
 // Pi 会把 extensions/ 下所有 .ts 当扩展加载；共享模块自身不注册命令，仅作为 import 使用。
 export default function () {}
