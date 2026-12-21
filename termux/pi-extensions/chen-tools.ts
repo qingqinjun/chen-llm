@@ -30,6 +30,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import * as zlib from "node:zlib";
+import { registerChatManager, handleChatKill, finalizeChatSession } from "./chen-chat.ts";
 import { spawn, spawnSync } from "node:child_process";
 
 const DEFAULT_CTX = 328000;
@@ -503,6 +504,7 @@ async function askSecret(ctx: any, title: string): Promise<string | undefined> {
 }
 
 export default function (pi: any) {
+  registerChatManager(pi, { provider: "chen", model: "尘" });
   // Register saved cloud models + restore the selected model at session start.
   pi.on("session_start", async (_event: any, ctx: any) => {
     const st0 = readJson<any>(stateFile(), {});
@@ -561,8 +563,12 @@ export default function (pi: any) {
   });
 
   pi.registerCommand("exit", {
-    description: "退出 Pi，并关闭由 chen 启动的本地服务",
+    description: "退出 Pi，并关闭由 chen 启动的本地服务（退出前把对话保存为加密 zip）",
     handler: async (_args: string, ctx: any) => {
+      try {
+        const r = await finalizeChatSession(ctx, { interactive: true, reason: "exit" });
+        if (r?.message) ctx.ui?.notify?.(r.message, r.ok ? "info" : "warning");
+      } catch {}
       const st = readJson<any>(stateFile(), {});
       st.restartPending = false;
       st.restartReason = "";
@@ -578,6 +584,7 @@ export default function (pi: any) {
   pi.registerCommand("chen-new", {
     description: "开始新会话（清空聊天记录；内置 /new 也可用）",
     handler: async (_args: string, ctx: any) => {
+      try { await finalizeChatSession(ctx, { interactive: true, reason: "new" }); } catch {}
       await ctx.newSession({});
       ctx.ui.notify("已开始新会话。", "info");
     },
@@ -704,8 +711,9 @@ export default function (pi: any) {
   });
 
   pi.registerCommand("kill", {
-    description: "清除 API key：/kill key <名称>",
+    description: "清除 API key：/kill key <名称>；删除对话：/kill chat <对话名称>（输入密码并二次确认）",
     handler: async (args: string, ctx: any) => {
+      if (await handleChatKill(args, ctx)) return;
       const parts = args.trim().split(/\s+/);
       if (parts[0] !== "key" || !parts[1]) {
         ctx.ui.notify("用法: /kill key <名称>", "info");
@@ -735,173 +743,6 @@ export default function (pi: any) {
   //   /chat <密码> kill <名字>        删除
   //   /chat <名字>                   隐藏输入密码后恢复（解密并放进会话）
   //   /chat <密码> <名字>             恢复
-  pi.registerCommand("chat", {
-    description: "加密对话管理：/chat 列对话（隐藏输入密码）；/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复",
-    handler: async (args: string, ctx: any) => {
-      // 命令本身不写入会话文件（不进入 LLM 上下文）；若编辑器暴露 history 则清理含密码的条目
-      try {
-        const ed: any = (ctx as any).editor;
-        if (ed && Array.isArray(ed.history)) {
-          for (let i = ed.history.length - 1; i >= 0; i--) {
-            if (/^\/chat\s+\S/.test(String(ed.history[i]))) ed.history.splice(i, 1);
-          }
-        }
-        ctx.ui?.setEditorText?.("");
-      } catch {}
-
-      const raw = args.trim();
-      const parts = raw ? raw.split(/\s+/) : [];
-      // 判断输入是否带“密码”形式：第一词是密码。为安全起见：
-      // 1) 若 parts 为空 → 隐藏输入密码
-      // 2) 若 parts.length>=2 且 parts[0] 不像操作（不是 "kill"） → 第一词当密码
-      // 3) 若 parts.length===1 → 视为「恢复该对话」并隐藏输入密码
-      // 4) 若 parts[0] === "kill" → 隐藏输入密码后删除 parts[1]
-      // 5) 若 parts.length===2 且第二个不是 kill → 可能是「<旧名> <新名>」改名（隐藏输入密码）
-      let password = "";
-      let op = "";
-      let target = "";
-      let target2 = "";
-      if (!parts.length) {
-        const v = await askSecret(ctx, "密码（不回显）:");
-        if (v === undefined) return;
-        password = String(v).trim();
-      } else if (parts[0] === "kill") {
-        const v = await askSecret(ctx, "密码（不回显）:");
-        if (v === undefined) return;
-        password = String(v).trim();
-        op = "kill"; target = parts.slice(1).join(" ");
-      } else if (parts.length === 1) {
-        const v = await askSecret(ctx, "密码（不回显）:");
-        if (v === undefined) return;
-        password = String(v).trim();
-        op = "restore"; target = parts[0];
-      } else if (parts.length === 2 && parts[1] !== "kill") {
-        // 两种可能：<密码> <名字> 恢复，或 <旧名> <新名> 改名。
-        // 用现有对话名判断：若 parts[0] 是已存在对话名 → 改名（隐藏输入密码）；否则当作密码。
-        const convs0 = listChatConversations();
-        const isName0 = convs0.some((c) => c.topic === parts[0] || c.file === parts[0]);
-        if (isName0) {
-          const v = await askSecret(ctx, "密码（不回显）:");
-          if (v === undefined) return;
-          password = String(v).trim();
-          op = "rename"; target = parts[0]; target2 = parts[1];
-        } else {
-          password = parts[0]; op = "restore"; target = parts[1];
-        }
-      } else if (parts.length >= 3 && parts[1] === "kill") {
-        password = parts[0]; op = "kill"; target = parts.slice(2).join(" ");
-      } else if (parts.length >= 3) {
-        password = parts[0]; op = "rename"; target = parts[1]; target2 = parts.slice(2).join(" ");
-      } else {
-        // parts.length===2 && parts[1]==="kill"? 视为 kill with password
-        ctx.ui.notify("用法：/chat 列对话；/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复（密码隐藏输入）", "info");
-        return;
-      }
-      if (!password) {
-        ctx.ui.notify("需要密码（隐藏输入）", "error");
-        return;
-      }
-      const convs = listChatConversations();
-      if (!op) {
-        if (!convs.length) {
-          ctx.ui.notify(`会话目录为空：${chatSessionDir()}`, "info");
-          return;
-        }
-        // 用密码真正解开每个 zip：验证密码并列出可解开的对话
-        const okList: string[] = [];
-        const badList: string[] = [];
-        for (const c of convs) {
-          try {
-            const blob = fs.readFileSync(path.join(chatSessionDir(), c.file));
-            decryptChatArchive(blob, password);
-            okList.push(c.topic);
-          } catch {
-            badList.push(c.topic);
-          }
-        }
-        if (okList.length === 0) {
-          ctx.ui.notify("密码错误或存档损坏：没有任何对话能用该密码解开。", "error");
-          return;
-        }
-        const lines = ["对话列表（完整名字）："];
-        okList.forEach((t, i) => {
-          const c = convs.find((x) => x.topic === t)!;
-          lines.push(`  ${i + 1}. ${t}    (${c.file}, ${(c.size / 1024).toFixed(1)}KB)`);
-        });
-        if (badList.length) lines.push("", `无法用该密码解开：${badList.join("、")}`);
-        lines.push("");
-        lines.push("用法：/chat <旧名> <新名> 改名；/chat kill <名字> 删除；/chat <名字> 恢复");
-        ctx.ui.notify(lines.join("\n"), "info");
-        return;
-      }
-      if (op === "kill") {
-        if (!target) { ctx.ui.notify("用法：/chat kill <名字>", "info"); return; }
-        const r = chatDeleteConversation(target);
-        ctx.ui.notify(r.message, r.ok ? "info" : "error");
-        return;
-      }
-      if (op === "rename") {
-        if (!target2) { ctx.ui.notify("用法：/chat <旧名> <新名>", "info"); return; }
-        const r = chatRenameConversation(target, target2);
-        ctx.ui.notify(r.message, r.ok ? "info" : "error");
-        return;
-      }
-      // restore: 解密并恢复对话到会话
-      const arch = chatArchivePath(target);
-      if (!arch) {
-        ctx.ui.notify(`找不到对话：${target}\n现有：${convs.map((c) => c.topic).join("、") || "（空）"}`, "error");
-        return;
-      }
-      try {
-        const blob = fs.readFileSync(arch);
-        let dec: { messages: ChatMsg[]; meta: any };
-        try { dec = decryptChatArchive(blob, password); } catch { ctx.ui.notify("密码错误或存档损坏", "error"); return; }
-        const msgs = Array.isArray(dec.messages) ? dec.messages : [];
-        if (!msgs.length) { ctx.ui.notify(`对话「${target}」为空`, "info"); return; }
-        const lines = [`已恢复对话「${target}」（${msgs.length} 条）：`, ""];
-        for (const m of msgs.slice(-200)) {
-          const role = m.role === "user" ? "你" : m.role === "assistant" ? "尘" : String(m.role || "?");
-          const text = String(m.content ?? "").replace(/\n/g, " ").slice(0, 200);
-          lines.push(`[${role}] ${text}`);
-        }
-        ctx.ui.notify(lines.join("\n"), "info");
-        try {
-          const now = Date.now();
-          await ctx.newSession({
-            withSession: async (newCtx: any) => {
-              const sm = newCtx?.sessionManager;
-              if (!sm?.appendMessage) return;
-              for (let i = 0; i < msgs.length; i++) {
-                const m = msgs[i];
-                const content = [{ type: "text", text: String(m.content ?? "") }];
-                let entry: any;
-                if (m.role === "assistant") {
-                  entry = {
-                    role: "assistant",
-                    content,
-                    api: "openai-completions",
-                    provider: "chen",
-                    model: "尘",
-                    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-                    stopReason: "stop",
-                    timestamp: now + i,
-                  };
-                } else {
-                  entry = { role: "user", content, timestamp: now + i };
-                }
-                try { sm.appendMessage(entry); } catch {}
-              }
-            },
-          });
-        } catch (e: any) {
-          ctx.ui.notify(`写入会话失败：${e?.message || e}`, "warning");
-        }
-        return;
-      } catch (e: any) {
-        ctx.ui.notify(`恢复失败：${e?.message || e}`, "error");
-      }
-    },
-  });
 
   // ---- /ctx and /t: write settings, exit; the chen launcher restarts llama-server
   // and re-opens Pi with the same session file (chat history preserved).

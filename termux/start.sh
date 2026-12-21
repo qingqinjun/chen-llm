@@ -164,17 +164,19 @@ if [ -d "$AGENT_DIR/sessions" ] && [ -w "$SESSION_DIR" ]; then
   done
 fi
 # Auto-install the chen-tools Pi extension (/exit, /create-key) if missing.
-if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ] && [ ! -f "$AGENT_DIR/extensions/chen-tools.ts" ]; then
+if [ -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" ]; then
   mkdir -p "$AGENT_DIR/extensions"
-  cp "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
-  echo "[chen] 已安装 Pi 扩展：$AGENT_DIR/extensions/chen-tools.ts（/exit、/create-key）"
+  if [ ! -f "$AGENT_DIR/extensions/chen-tools.ts" ] || ! cmp -s "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"; then
+    cp -f "$REPO_ROOT/termux/pi-extensions/chen-tools.ts" "$AGENT_DIR/extensions/chen-tools.ts"
+    echo "[chen] 已更新 Pi 扩展：$AGENT_DIR/extensions/chen-tools.ts（含 /chat /kill /name）"
+  fi
 fi
 # 同步 chen-code 放在公有部署目录的共享插件（联网搜索 /search /fetch、视觉、人味写作）。
 # 这样 Termux 的 chen 也能拿到与 chen code 相同的最新版 web-tools、human-writing。
 SHARED_PLUGIN_DIR="/storage/emulated/0/AI模型/06_模型/尘-基座试用"
 if [ -d "$SHARED_PLUGIN_DIR/pi-extensions" ]; then
   mkdir -p "$AGENT_DIR/extensions"
-  for _pf in web-tools.ts vision-tools.ts yixue-tools.ts; do
+  for _pf in web-tools.ts vision-tools.ts yixue-tools.ts chen-chat.ts; do
     if [ -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" ]; then
       cp -f "$SHARED_PLUGIN_DIR/pi-extensions/$_pf" "$AGENT_DIR/extensions/$_pf" 2>/dev/null || true
     fi
